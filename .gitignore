@@ -1,0 +1,12 @@
+.venv/
+.buildozer/
+bin/
+__pycache__/
+.pytest_cache/
+*.sqlite3
+*.sqlite3-journal
+*.salt
+*.log
+.env
+*.pem
+*.key

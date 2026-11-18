@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="study-art" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Illustration of a peaceful neighbourhood with warm buildings and trees">
+    <defs>
+      <linearGradient id="citySky" x2="0" y2="1"><stop stop-color="#a9c6cc"/><stop offset="1" stop-color="#d6e1d5"/></linearGradient>
+      <linearGradient id="cityWall" x2="1" y2="1"><stop stop-color="#f2e3c7"/><stop offset="1" stop-color="#d8c6a6"/></linearGradient>
+      <linearGradient id="cityRoof" x2="1" y2="1"><stop stop-color="#bb624b"/><stop offset="1" stop-color="#804639"/></linearGradient>
+      <pattern id="cityBricks" width="32" height="16" patternUnits="userSpaceOnUse"><path d="M0 0h32M0 16h32M16 0v8M0 8h32M0 8v8M32 8v8" stroke="#f1cdb1" stroke-opacity=".16" stroke-width="1" fill="none"/></pattern>
+    </defs>
+    <path fill="url(#citySky)" d="M0 0h600v400H0z"/>
+    <circle cx="488" cy="58" r="36" fill="#f7e5ae" opacity=".8"/>
+    <path d="M0 278 600 258v142H0z" fill="#80998c"/>
+    <path d="m0 365 600-74v109H0z" fill="#b5b4a4"/>
+    <path d="m0 386 600-75v13L0 399z" fill="#e5d9c1"/>
+    <path d="M427 157 522 81l78 62v177l-173 17z" fill="#e0d4b6"/>
+    <path d="m413 164 108-98 92 77-14 12-78-65-94 86z" fill="#7e7667"/>
+    <path d="M534 137h41v62h-41zm-86 72h31v46h-31zm91 16h34v62h-34z" fill="#52676a"/>
+    <path d="M551 137v62m-17-32h41m-113 42v46m-14-23h31m77-7v62" stroke="#f5ecd8" stroke-width="5" fill="none"/>
+    <path d="m66 154 147-30 108 49v157L66 357z" fill="#b85f48"/>
+    <path d="m66 154 147-30v209L66 357z" fill="url(#cityBricks)"/>
+    <path d="m55 151 154-84 118 97-114-34-148 36z" fill="url(#cityRoof)"/>
+    <path d="m209 67 4 63 114 34z" fill="#a05240"/>
+    <path d="M238 66h19v64l-19-5z" fill="#b7654c"/>
+    <path d="m234 64 27-2v7l-27 2z" fill="#e0c4a1"/>
+    <path d="m88 187 39-6v61l-39 6zm66-10 38-5v61l-38 6z" fill="#344a4e" stroke="#ead9ba" stroke-width="7"/>
+    <path d="m107 184 0 59m-20-28 40-6m46-34v61m-20-28 39-6" fill="none" stroke="#ead9ba" stroke-width="3"/>
+    <path d="m106 280 47-7v72l-47 7z" fill="#394e49" stroke="#e8d8bc" stroke-width="7"/>
+    <circle cx="143" cy="311" r="2.5" fill="#e8d1a2"/>
+    <path d="m230 145 83-74 100 125v139l-183 8z" fill="url(#cityWall)"/>
+    <path d="m307 81 106 115v139l-31 2V195z" fill="#c6b598"/>
+    <path d="m215 151 96-99 118 142-15 12L309 75l-83 89z" fill="#8c8c79"/>
+    <path d="m229 151 81-83 101 125" stroke="#e0dcc4" stroke-width="6" fill="none"/>
+    <path d="M288 140h33v48h-33z" fill="#3c5658" stroke="#f8edd8" stroke-width="7"/>
+    <path d="M304 140v48M288 164h33" stroke="#f8edd8" stroke-width="3" fill="none"/>
+    <path d="M262 218h91v69h-91z" fill="#486369" stroke="#f8edd8" stroke-width="8"/>
+    <path d="M307 218v69M262 251h91" stroke="#f8edd8" stroke-width="4" fill="none"/>
+    <path d="m266 220 33 0-33 49zM313 220h34l-34 49z" fill="#a6c1be" opacity=".3"/>
+    <path d="M267 302h78v35h-78z" fill="#6d7565"/>
+    <path d="M0 111c17-43 40-26 47-7 35-23 61 4 47 36 29 36 2 66-25 64-6 30-55 37-70 9z" fill="#456853"/>
+    <path d="M22 94c20-12 34 8 29 29 37-3 36 24 19 38-27 8-49 5-70 23v-59z" fill="#648167"/>
+    <path d="m40 169 6 178h-12l2-179z" fill="#665941"/>
+    <path d="m40 213-24-37m25 10 24-40" stroke="#665941" stroke-width="5" fill="none"/>
+    <ellipse cx="393" cy="340" rx="40" ry="9" fill="#5b7469" opacity=".55"/>
+    <path d="M390 255h7v88h-7z" fill="#685f49"/>
+    <path d="M365 285c-34-30-8-49 5-54-16-27 18-50 37-31 35-10 54 36 29 53 17 40-42 54-71 32z" fill="#476b53"/>
+    <path d="M374 230c-5-26 18-39 33-24 26-5 36 15 24 28-20-8-32 19-57-4z" fill="#6d8b64"/>
+    <ellipse cx="223" cy="349" rx="29" ry="7" fill="#526e5a"/>
+    <path d="M205 342c-18-25-12-57 12-61 30-7 43 34 24 58z" fill="#687d52"/>
+    <path d="M211 291c17-17 31 5 28 23-17 4-24-4-28-23z" fill="#7e915f"/>
+    <path d="m470 338 5-29 10 2 4 25M479 287v25" stroke="#3c4748" stroke-width="7" fill="none"/>
+    <path d="m471 289 17-1 3 22-22 1z" fill="#e4c482"/>
+    <circle cx="478" cy="279" r="8" fill="#b68b68"/>
+    <path d="m459 310 12-16m18 0 12 13" stroke="#b68b68" stroke-width="5" fill="none"/>
+    <path d="M0 394 600 319v81H0z" fill="#9b9c90" opacity=".17"/>
+  </svg>

@@ -1,0 +1,599 @@
+import os
+import time
+import threading
+from pathlib import Path
+from kivy.config import Config
+from kivy.utils import platform, get_color_from_hex as hexcolor
+if platform != 'android':
+    Config.set('graphics', 'width', '420')
+    Config.set('graphics', 'height', '840')
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.core.image import Image as CoreImage
+from kivy.graphics import Color, RoundedRectangle
+from kivy.metrics import dp, sp
+from kivy.properties import ListProperty
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.label import Label
+from kivy.uix.modalview import ModalView
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
+from .model import ROOT, STUDIES, BY_ID, new_response, validate_answer
+from .storage import Vault
+from .crypto import AndroidCipher, desktop_cipher
+from .sync import send_response, validate_url
+
+INK = hexcolor('#15171b')
+MUTED = hexcolor('#535e70')
+CANVAS = hexcolor('#cbd3e2')
+WHITE = hexcolor('#ffffff')
+SOFT = hexcolor('#eef0f5')
+YELLOW = hexcolor('#ffe69a')
+
+
+class Surface(BoxLayout):
+    fill = ListProperty(WHITE)
+
+    def __init__(self, radius=24, **kw):
+        super().__init__(**kw)
+        with self.canvas.before:
+            self.colour = Color(*self.fill)
+            self.shape = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(radius)])
+        self.bind(pos=self._paint, size=self._paint, fill=self._paint)
+
+    def _paint(self, *args):
+        self.colour.rgba = self.fill
+        self.shape.pos, self.shape.size = self.pos, self.size
+
+
+class Pill(ButtonBehavior, Surface):
+    def __init__(self, text, action, fill=YELLOW, colour=INK, height=48, **kw):
+        super().__init__(fill=fill, radius=25, size_hint_y=None, height=dp(height), **kw)
+        self.caption = Label(text=text, color=colour, font_size=sp(13), shorten=True,
+                             shorten_from='right')
+        self.add_widget(self.caption)
+        self.bind(on_release=lambda *_: action())
+
+
+class Artwork(Widget):
+    def __init__(self, source, **kw):
+        super().__init__(**kw)
+        with self.canvas:
+            Color(1, 1, 1, 1)
+            self.shape = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(22)], source=str(source))
+        self.bind(pos=self._paint, size=self._paint)
+
+    def _paint(self, *_):
+        self.shape.pos, self.shape.size = self.pos, self.size
+
+
+def text(value, size=14, colour=INK, height=None, bold=False):
+    label = Label(text=str(value), color=colour, font_size=sp(size), bold=bold,
+                  size_hint_y=None, halign='left', valign='middle')
+    label.bind(width=lambda obj, width: setattr(obj, 'text_size', (max(0, width), None)))
+    if height:
+        label.height = dp(height)
+    else:
+        label.bind(texture_size=lambda obj, texture: setattr(obj, 'height', texture[1] + dp(8)))
+    return label
+
+
+def field(hint, value='', password=False, multiline=False):
+    return TextInput(text=value, hint_text=hint, password=password, multiline=multiline,
+                     size_hint_y=None, height=dp(120 if multiline else 48), font_size=sp(14),
+                     padding=[dp(15), dp(14)], background_normal='', background_active='',
+                     background_color=WHITE, foreground_color=INK, cursor_color=INK,
+                     write_tab=False)
+
+
+class SferaApp(App):
+    title = 'Sfera'
+    icon = str(ROOT / 'appdata/icon.png')
+
+    def build(self):
+        if platform != 'android':
+            Window.size = (420, 840)
+        Window.clearcolor = CANVAS
+        Window.softinput_mode = 'below_target'
+        Window.bind(on_keyboard=self.back_key)
+        self.vault = None
+        self.current_id = None
+        self.tab = 'Home'
+        self.form_filter = 'all'
+        self.syncing = False
+        self.pending_acks = []
+        self.auth_pending = False
+        self.dialog = None
+        self.data_dir = Path(os.environ.get('SFERA_DATA_DIR', self.user_data_dir))
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / 'vault.sqlite3'
+        self.root_frame = FloatLayout()
+        self.outer = BoxLayout(orientation='vertical', padding=[dp(18), dp(12), dp(18), 0])
+        self.header = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(10))
+        self.scroll = ScrollView(do_scroll_x=False, bar_width=0)
+        self.content = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(12),
+                                 padding=[0, dp(8), 0, dp(110)])
+        self.content.bind(minimum_height=self.content.setter('height'))
+        self.scroll.add_widget(self.content)
+        self.outer.add_widget(self.header)
+        self.outer.add_widget(self.scroll)
+        self.root_frame.add_widget(self.outer)
+        self.nav = None
+        self.lock_screen()
+        Clock.schedule_interval(self.expire_session, 5)
+        return self.root_frame
+
+    def on_start(self):
+        if platform == 'android':
+            from android import activity
+            from android.runnable import run_on_ui_thread
+            from jnius import autoclass
+            activity.bind(on_activity_result=self.auth_result)
+
+            @run_on_ui_thread
+            def protect_window():
+                current = autoclass('org.kivy.android.PythonActivity').mActivity
+                current.getWindow().addFlags(8192)  # FLAG_SECURE
+            protect_window()
+
+    def reset_page(self, form=False):
+        self.content.clear_widgets()
+        self.header.clear_widgets()
+        self.scroll.scroll_y = 1
+        if self.nav:
+            self.root_frame.remove_widget(self.nav)
+            self.nav = None
+        if form:
+            self.header.add_widget(Pill('<', self.previous, fill=SOFT, size_hint_x=.18, height=36))
+            self.header.add_widget(text('New response', 13))
+            self.header.add_widget(Pill('Save & exit', self.exit_form, fill=SOFT, height=36))
+        else:
+            self.header.add_widget(text('sfera.', 26, bold=True))
+            self.header.add_widget(text('FIELD RESEARCH', 9, MUTED))
+        if self.vault and not form:
+            self.header.add_widget(Pill('Lock', self.lock_screen, fill=SOFT, size_hint_x=.45, height=36))
+            self.nav = Surface(fill=WHITE, radius=32, size_hint=(.92, None), height=dp(62),
+                               pos_hint={'center_x': .5, 'y': .018}, padding=dp(6), spacing=dp(4))
+            for name in ('Home', 'Forms', 'Sync', 'Profile'):
+                self.nav.add_widget(Pill(name, lambda n=name: self.go(n),
+                                        fill=SOFT if self.tab == name else WHITE, height=50))
+            self.root_frame.add_widget(self.nav)
+
+    def add(self, widget):
+        self.content.add_widget(widget)
+        return widget
+
+    def heading(self, title, subtitle=''):
+        self.add(text(title, 31))
+        if subtitle:
+            self.add(text(subtitle, 13, MUTED))
+
+    def notice(self, title, message):
+        if self.dialog:
+            self.dialog.dismiss()
+        modal = ModalView(size_hint=(.9, None), height=dp(300), background_color=(0, 0, 0, 0))
+        card = Surface(orientation='vertical', padding=dp(22), spacing=dp(12), radius=28)
+        card.add_widget(text(title, 24))
+        card.add_widget(text(message, 14, MUTED))
+        card.add_widget(Pill('Got it', modal.dismiss))
+        modal.add_widget(card)
+        self.dialog = modal
+        modal.open()
+
+    def lock_screen(self, *_):
+        if self.dialog:
+            self.dialog.dismiss()
+            self.dialog = None
+        if self.vault:
+            self.vault.close()
+        self.vault = None
+        self.current_id = None
+        self.reset_page()
+        self.heading('Your fieldwork.\nYour space.', 'Unlock to continue with Sfera.')
+        self.add(Widget(size_hint_y=None, height=dp(18)))
+        self.unlock_error = self.add(text('', 13, hexcolor('#8f3528')))
+        if platform == 'android':
+            self.add(text('Use your device screen lock to open the encrypted vault.', 14, MUTED))
+            self.add(Pill('Unlock with device lock', self.android_unlock))
+        else:
+            fresh = not self.db_path.exists()
+            self.add(text('Create a vault passphrase' if fresh else 'Enter your vault passphrase', 17))
+            password = self.add(field('At least 10 characters' if fresh else 'Passphrase', password=True))
+            confirmation = self.add(field('Repeat passphrase', password=True)) if fresh else None
+
+            def unlock():
+                if confirmation and password.text != confirmation.text:
+                    self.unlock_error.text = 'The passphrases do not match.'
+                    return
+                self.open_vault(password.text)
+                password.text = ''
+                if confirmation:
+                    confirmation.text = ''
+            self.add(Pill('Create vault' if fresh else 'Unlock vault', unlock))
+            self.add(text('Desktop development mode. The passphrase encrypts local data; there is no default PIN.', 12, MUTED))
+        self.add(text('Sfera 0.3 • Android development build', 11, MUTED))
+
+    def android_unlock(self):
+        try:
+            from android.runnable import run_on_ui_thread
+            from jnius import autoclass, cast
+            activity = autoclass('org.kivy.android.PythonActivity').mActivity
+            manager = cast('android.app.KeyguardManager', activity.getSystemService('keyguard'))
+            if not manager.isDeviceSecure():
+                self.notice('Device lock required', 'Set an Android screen-lock PIN or password, then reopen Sfera.')
+                return
+            # Create the auth-bound key BEFORE the credential confirmation.
+            self.android_cipher = AndroidCipher(self.db_path.exists())
+            intent = manager.createConfirmDeviceCredentialIntent('Unlock Sfera', 'Open your encrypted research vault')
+            if intent is None:
+                raise ValueError('Device credential confirmation is unavailable.')
+            self.auth_pending = True
+
+            @run_on_ui_thread
+            def launch():
+                activity.startActivityForResult(intent, 7412)
+            launch()
+        except Exception:
+            self.auth_pending = False
+            self.unlock_error.text = 'Android key access failed. Check the device lock. Existing data was not reset.'
+
+    def auth_result(self, request, result, intent):
+        if request != 7412:
+            return
+
+        def complete(_):
+            self.auth_pending = False
+            if result == -1:
+                self.open_vault()
+            else:
+                self.unlock_error.text = 'Unlock cancelled.'
+        Clock.schedule_once(complete)
+
+    def open_vault(self, password=''):
+        try:
+            cipher = self.android_cipher if platform == 'android' else desktop_cipher(self.data_dir, password)
+            self.vault = Vault(self.db_path, cipher)
+            self.unlocked_at = time.monotonic()
+            for identifier in self.pending_acks:
+                self.vault.mark_sent(identifier)
+            self.pending_acks.clear()
+            self.go('Home')
+        except Exception:
+            if self.vault:
+                self.vault.close()
+            self.vault = None
+            self.unlock_error.text = 'Could not unlock. Check credentials; damaged or missing keys are not replaced.'
+
+    def expire_session(self, _):
+        if self.vault and time.monotonic() - self.unlocked_at >= 240:
+            self.lock_screen()
+
+    def on_pause(self):
+        if self.vault:
+            self.lock_screen()
+        return True
+
+    def on_stop(self):
+        if self.vault:
+            self.vault.close()
+            self.vault = None
+
+    def safe(self, action):
+        try:
+            return action()
+        except Exception:
+            self.lock_screen()
+            self.notice('Vault access stopped', 'Unlock again. If the problem persists, do not modify or delete the database; a record or key may be damaged.')
+            return None
+
+    def go(self, tab):
+        if not self.vault:
+            return
+        self.tab, self.current_id = tab, None
+        self.reset_page()
+        self.safe({'Home': self.home, 'Forms': self.forms, 'Sync': self.sync_page, 'Profile': self.profile}[tab])
+
+    def home(self):
+        records = self.vault.all()
+        self.heading('Welcome back,\nlet’s get started.', 'Good conversations start here.')
+        quick = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(7))
+        for label, status in [('My studies', None), ('Drafts', 'draft'), ('To sync', 'ready')]:
+            count = len(STUDIES) if status is None else sum(r['status'] == status for r in records)
+            quick.add_widget(Pill(f'{label}  {count}', lambda s=status: self.filter_forms(s),
+                                  fill=INK if status is None else SOFT,
+                                  colour=WHITE if status is None else INK, height=38))
+        self.add(quick)
+        for study in STUDIES:
+            card = Surface(orientation='vertical', size_hint_y=None, height=dp(328),
+                           padding=dp(14), spacing=dp(6), radius=28)
+            card.add_widget(text(study['title'], 18, height=28))
+            card.add_widget(text(f"{len(study['questions'])} questions   •   {study['minutes']} min   •   Offline ready", 11, MUTED, height=25))
+            visual = FloatLayout(size_hint_y=None, height=dp(184))
+            visual.add_widget(Artwork(ROOT / f"appdata/{study['id']}.png", pos_hint={'x': 0, 'y': 0}))
+            visual.add_widget(Pill('Start  >', lambda s=study['id']: self.start_response(s),
+                                   size_hint_x=.34, pos_hint={'right': .96, 'y': .06}, height=40))
+            card.add_widget(visual)
+            count = sum(r['study'] == study['id'] and r['status'] != 'draft' for r in records)
+            card.add_widget(text(f"Your progress                         {count} / {study['target']} responses", 11, MUTED, height=30))
+            self.add(card)
+        self.add(text('Pilot study templates • ready for offline interviews', 11, MUTED))
+
+    def filter_forms(self, status):
+        if status:
+            self.form_filter = status
+            self.go('Forms')
+        else:
+            self.go('Home')
+
+    def forms(self):
+        self.heading('My responses', 'From first draft to final response.')
+        filters = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(5))
+        for title, status in [('All', 'all'), ('Drafts', 'draft'), ('Ready', 'ready'), ('Synced', 'sent')]:
+            filters.add_widget(Pill(title, lambda s=status: self.filter_forms(s), height=38,
+                                   fill=INK if status == self.form_filter else SOFT,
+                                   colour=WHITE if status == self.form_filter else INK))
+        self.add(filters)
+        records = [r for r in self.vault.all() if self.form_filter == 'all' or r['status'] == self.form_filter]
+        if not records:
+            self.add(text('No responses here yet. Start an interview from Home.', 15, MUTED))
+        for record in records:
+            card = Surface(orientation='vertical', padding=dp(16), spacing=dp(5),
+                           size_hint_y=None, height=dp(155))
+            card.add_widget(text(BY_ID[record['study']]['title'], 17, height=25))
+            status = {'draft': 'Draft', 'ready': 'Ready to sync', 'sent': 'Synced'}[record['status']]
+            card.add_widget(text(f"{record['id'][:8]}   •   {status}", 12, MUTED, height=22))
+            card.add_widget(text(record['updated'].replace('T', ' ')[:16] + ' UTC', 10, MUTED, height=18))
+            card.add_widget(Pill('Continue' if record['status'] == 'draft' else 'View response',
+                                  lambda identifier=record['id']: self.show_record(identifier), height=40))
+            self.add(card)
+
+    def start_response(self, study):
+        def action():
+            record = new_response(study)
+            self.vault.save_draft(record)
+            self.current_id = record['id']
+            self.show_form()
+        self.safe(action)
+
+    def show_record(self, identifier):
+        def action():
+            self.current_id = identifier
+            record = self.vault.get(identifier)
+            if record['status'] == 'draft':
+                self.show_form()
+            else:
+                self.reset_page()
+                self.heading('Response details', identifier[:8])
+                self.render_answers(record)
+                self.add(Pill('Back to responses', lambda: self.go('Forms')))
+        self.safe(action)
+
+    def show_form(self):
+        record = self.vault.get(self.current_id)
+        study = BY_ID[record['study']]
+        step = record['step']
+        self.reset_page(form=True)
+        self.add(text(f"{record['id'][:8]}   /   {study['title']}", 11, MUTED))
+        if step == 0:
+            self.heading('Before you begin', 'Read this introduction to the participant.')
+            self.add(text(f"Taking part is voluntary. We do not ask for names or contact details. This interview takes {study['minutes']} minutes. You can stop at any time.", 15, MUTED))
+            checked = record['answers'].get('consent', False)
+            self.add(Pill(('Selected: ' if checked else '') + 'Participant agrees',
+                          lambda: self.choose('consent', not checked), fill=YELLOW if checked else WHITE, height=58))
+        elif step <= len(study['questions']):
+            question = study['questions'][step - 1]
+            self.add(text(f"QUESTION {step} OF {len(study['questions'])}", 11, MUTED))
+            self.heading(question['title'], question.get('description', 'Choose one answer.'))
+            answer = record['answers'].get(question['id'])
+            if question['type'] in ('radio', 'multi'):
+                for option in question['options']:
+                    selected = option in (answer or []) if question['type'] == 'multi' else answer == option
+                    self.add(Pill(('•  ' if selected else '') + option,
+                                  lambda o=option, q=question: self.select_option(q, o),
+                                  fill=YELLOW if selected else WHITE, height=52))
+            elif question['type'] == 'scale':
+                row = BoxLayout(size_hint_y=None, height=dp(60), spacing=dp(8))
+                for value in range(1, 6):
+                    row.add_widget(Pill(str(value), lambda v=value, k=question['id']: self.choose(k, v),
+                                        fill=YELLOW if answer == value else WHITE, height=60))
+                self.add(row)
+                self.add(text(question['low'] + '  —  ' + question['high'], 11, MUTED))
+            else:
+                entry = field('Participant comments…', answer or '', multiline=True)
+                self.add(entry)
+                entry.bind(text=lambda obj, value, key=question['id']: self.save_text(key, value))
+                self.add(text('Optional • up to 800 characters', 11, MUTED))
+        else:
+            self.heading('Everything look right?', 'Review the answers before finishing.')
+            self.render_answers(record)
+        self.add(Pill('Finish response' if step > len(study['questions']) else 'Next  >', self.next_question))
+        self.add(text('Draft saved locally • encrypted vault', 11, MUTED))
+
+    def render_answers(self, record):
+        for question in BY_ID[record['study']]['questions']:
+            value = record['answers'].get(question['id'], '')
+            self.add(text(question['title'], 12, MUTED))
+            self.add(text(', '.join(value) if isinstance(value, list) else str(value or 'No answer'), 15))
+
+    def choose(self, key, value):
+        def action():
+            record = self.vault.get(self.current_id)
+            record['answers'][key] = value
+            self.vault.save_draft(record)
+            self.show_form()
+        self.safe(action)
+
+    def select_option(self, question, option):
+        if question['type'] == 'radio':
+            self.choose(question['id'], option)
+            return
+        def action():
+            values = self.vault.get(self.current_id)['answers'].get(question['id'], [])
+            if option in values:
+                values.remove(option)
+            else:
+                values.append(option)
+                if option == 'None of these':
+                    values = ['None of these']
+                else:
+                    values = [v for v in values if v != 'None of these']
+            self.choose(question['id'], values)
+        self.safe(action)
+
+    def save_text(self, key, value):
+        if self.vault and self.current_id:
+            def action():
+                record = self.vault.get(self.current_id)
+                record['answers'][key] = value
+                self.vault.save_draft(record)
+            self.safe(action)
+
+    def next_question(self):
+        def action():
+            record = self.vault.get(self.current_id)
+            questions = BY_ID[record['study']]['questions']
+            step = record['step']
+            try:
+                if step == 0 and record['answers'].get('consent') is not True:
+                    raise ValueError('Please obtain participant consent first.')
+                if 1 <= step <= len(questions):
+                    question = questions[step - 1]
+                    validate_answer(question, record['answers'].get(question['id'], '' if question['type'] == 'text' else None))
+            except ValueError as exc:
+                self.notice('One more thing', str(exc))
+                return
+            if step > len(questions):
+                self.vault.finish(record['id'])
+                self.form_filter = 'ready'
+                self.go('Forms')
+                self.notice('Response saved', 'It is encrypted on this device and ready to sync when the server is available.')
+            else:
+                record['step'] += 1
+                self.vault.save_draft(record)
+                self.show_form()
+        self.safe(action)
+
+    def previous(self):
+        def action():
+            record = self.vault.get(self.current_id)
+            if record['step']:
+                record['step'] -= 1
+                self.vault.save_draft(record)
+                self.show_form()
+            else:
+                self.exit_form()
+        self.safe(action)
+
+    def exit_form(self):
+        self.form_filter = 'draft'
+        self.go('Forms')
+
+    def sync_page(self):
+        records = [r for r in self.vault.all() if r['status'] == 'ready']
+        settings = self.vault.settings()
+        self.heading('Sync', 'Bring your fieldwork together.')
+        card = Surface(orientation='vertical', padding=dp(20), spacing=dp(12), size_hint_y=None, height=dp(220))
+        card.add_widget(text(f'{len(records)} responses ready', 25))
+        card.add_widget(text('Sync in progress…' if self.syncing else ('Connect to the configured server when you have internet.' if settings.get('url') else 'Add your research server in Profile. No responses are sent until you configure it.'), 13, MUTED))
+        button = Pill('Syncing…' if self.syncing else 'Sync responses', self.begin_sync)
+        button.disabled = self.syncing or not records or not settings.get('url') or not settings.get('token')
+        card.add_widget(button)
+        self.add(card)
+        self.add(Pill('Server settings', self.server_settings, fill=SOFT))
+        for record in records:
+            self.add(text(f"{record['id'][:8]}   •   {BY_ID[record['study']]['title']}", 14))
+        self.add(text('If a connection fails, responses stay in the queue. Retrying does not create a second copy on the reference server.', 12, MUTED))
+
+    def begin_sync(self):
+        if self.syncing or not self.vault:
+            return
+        def prepare():
+            return self.vault.settings(), [r for r in self.vault.all() if r['status'] == 'ready']
+        prepared = self.safe(prepare)
+        if not prepared:
+            return
+        settings, records = prepared
+        self.syncing = True
+        self.go('Sync')
+        def worker():
+            accepted, failure = [], False
+            for record in records:
+                try:
+                    accepted.append(send_response(settings['url'], settings['token'], record))
+                except Exception:
+                    failure = True
+                    break
+            def done(_):
+                self.syncing = False
+                self.pending_acks.extend(accepted)
+                if self.vault:
+                    def commit():
+                        for identifier in self.pending_acks:
+                            self.vault.mark_sent(identifier)
+                        self.pending_acks.clear()
+                        if self.tab == 'Sync' and not self.current_id:
+                            self.go('Sync')
+                        self.notice('Sync paused' if failure else 'Sync complete',
+                                    f'{len(accepted)} responses confirmed by the server.' +
+                                    (' Check internet, HTTPS certificate and server credentials. Other responses remain queued.' if failure else ''))
+                    self.safe(commit)
+            Clock.schedule_once(done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def profile(self):
+        self.heading('Profile', 'Interviewer • pilot build')
+        for title, description in [
+            ('Local vault', 'Answers and API credentials are encrypted before writing to SQLite.'),
+            ('Device access', 'Android device credentials protect key use.' if platform == 'android' else 'Desktop passphrase mode for development.'),
+            ('Session lock', 'Locks when backgrounded and after four minutes. Unlock to continue.')]:
+            card = Surface(orientation='vertical', padding=dp(18), spacing=dp(6), size_hint_y=None, height=dp(118))
+            card.add_widget(text(title, 18))
+            card.add_widget(text(description, 12, MUTED))
+            self.add(card)
+        self.add(Pill('Research server', self.server_settings))
+        self.add(Pill('Lock app', self.lock_screen, fill=SOFT))
+        self.add(text('Sfera 0.3 • Development version\nAndroid key handling requires testing on a real device. Pilot templates are included; study administration is not yet implemented.', 12, MUTED))
+
+    def server_settings(self):
+        if not self.vault:
+            return
+        def action():
+            settings = self.vault.settings()
+            self.reset_page()
+            self.heading('Research server', 'Use a trusted HTTPS endpoint and your API token.')
+            url = self.add(field('https://research.example.org', settings.get('url', '')))
+            token = self.add(field('API token', settings.get('token', ''), password=True))
+            self.add(text('The token is saved in the encrypted vault. Certificate verification cannot be disabled.', 12, MUTED))
+            def save():
+                try:
+                    base = validate_url(url.text.strip())
+                    if len(token.text.strip()) < 32:
+                        raise ValueError('Use an API token with at least 32 characters.')
+                except ValueError as exc:
+                    self.notice('Check settings', str(exc))
+                    return
+                def write():
+                    self.vault.save_settings({'url': base, 'token': token.text.strip()})
+                    token.text = ''
+                    self.go('Sync')
+                self.safe(write)
+            self.add(Pill('Save connection', save))
+            self.add(Pill('Back', lambda: self.go('Profile'), fill=SOFT))
+        self.safe(action)
+
+    def back_key(self, window, key, *args):
+        if key != 27 or not self.vault:
+            return False
+        if self.dialog and self.dialog.parent:
+            self.dialog.dismiss()
+        elif self.current_id:
+            self.go('Forms')
+        elif self.tab != 'Home':
+            self.go('Home')
+        else:
+            self.lock_screen()
+        return True

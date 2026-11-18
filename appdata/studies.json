@@ -1,0 +1,133 @@
+[
+  {
+    "id": "city",
+    "title": "Life in our city",
+    "kind": "URBAN LIFE",
+    "description": "How residents feel about their neighbourhood and what they would change.",
+    "minutes": "4–6",
+    "target": 25,
+    "questions": [
+      {
+        "id": "age",
+        "title": "Which age group do you belong to?",
+        "type": "radio",
+        "options": [
+          "18–24 years",
+          "25–34 years",
+          "35–44 years",
+          "45–59 years",
+          "60 years or older",
+          "Prefer not to say"
+        ]
+      },
+      {
+        "id": "district",
+        "title": "Which part of the city do you live in?",
+        "type": "radio",
+        "options": [
+          "City centre",
+          "Residential neighbourhood",
+          "City outskirts",
+          "Outside the city",
+          "Prefer not to say"
+        ]
+      },
+      {
+        "id": "rating",
+        "title": "How comfortable do you feel living in your neighbourhood?",
+        "description": "Rate your experience from 1 to 5.",
+        "type": "scale",
+        "low": "Not at all comfortable",
+        "high": "Very comfortable"
+      },
+      {
+        "id": "priorities",
+        "title": "What should be improved first?",
+        "description": "Select all that apply.",
+        "type": "multi",
+        "options": [
+          "Public transport",
+          "Courtyards and parks",
+          "Street lighting",
+          "Street cleaning and waste collection",
+          "Accessibility of public spaces"
+        ]
+      },
+      {
+        "id": "voice",
+        "title": "Would you like to help shape changes in your neighbourhood?",
+        "type": "radio",
+        "options": [
+          "Yes, definitely",
+          "Maybe",
+          "No",
+          "Not sure"
+        ]
+      },
+      {
+        "id": "comment",
+        "title": "Anything else you would like to add?",
+        "description": "Optional. Please leave out names, contact details and other personal information.",
+        "type": "text"
+      }
+    ]
+  },
+  {
+    "id": "digital",
+    "title": "Digital habits",
+    "kind": "PEOPLE & TECHNOLOGY",
+    "description": "How digital services shape everyday life.",
+    "minutes": "3–4",
+    "target": 20,
+    "questions": [
+      {
+        "id": "frequency",
+        "title": "How often do you use the internet?",
+        "type": "radio",
+        "options": [
+          "Every day",
+          "A few times a week",
+          "Less than once a week",
+          "Never"
+        ]
+      },
+      {
+        "id": "services",
+        "title": "Which online services do you use?",
+        "type": "multi",
+        "description": "Select all that apply.",
+        "options": [
+          "Government services",
+          "Shopping and delivery",
+          "Education",
+          "Communication",
+          "None of these"
+        ]
+      },
+      {
+        "id": "rating",
+        "title": "How easy do you find digital services to use?",
+        "type": "scale",
+        "low": "Very difficult",
+        "high": "Very easy"
+      },
+      {
+        "id": "privacy",
+        "title": "Are you concerned about your privacy online?",
+        "type": "radio",
+        "options": [
+          "Yes, often",
+          "Sometimes",
+          "No",
+          "Not sure"
+        ]
+      },
+      {
+        "id": "comment",
+        "title": "What would you like to improve?",
+        "description": "Optional. Use a fictional example without personal information.",
+        "type": "text"
+      }
+    ]
+  }
+]

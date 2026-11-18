@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="study-art" viewBox="0 0 600 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Illustration of a phone, a notebook and a plant on a warm sunny desk">
+    <defs><linearGradient id="digitalWall" x2="1" y2="1"><stop stop-color="#90aaa7"/><stop offset="1" stop-color="#c0d0c4"/></linearGradient><linearGradient id="digitalDesk" x2="1" y2="1"><stop stop-color="#e8d4ad"/><stop offset="1" stop-color="#ccb38f"/></linearGradient></defs>
+    <path fill="url(#digitalWall)" d="M0 0h600v400H0z"/>
+    <path d="M380 0h220v290L153 152z" fill="#e4e1c5" opacity=".5"/>
+    <path d="M483 0h12L347 236l-15-4zM0 164l600 78v16L0 179z" fill="#6e8e8b" opacity=".28"/>
+    <path d="M0 256 324 165l276 83v152H0z" fill="url(#digitalDesk)"/>
+    <path d="m0 362 600-57v95H0z" fill="#b99e7d" opacity=".27"/>
+    <ellipse cx="433" cy="275" rx="74" ry="24" fill="#a29576" opacity=".35"/>
+    <path d="m404 209 58 8-10 60c-13 16-39 14-49-3z" fill="#bd7455"/>
+    <ellipse cx="433" cy="213" rx="30" ry="11" fill="#9c624b"/>
+    <path d="m434 220 1-123m0 80 29-46m-29 19-24-40" stroke="#526b4d" stroke-width="5" fill="none"/>
+    <path d="M435 135c-51-10-57-43-44-54 37-1 48 24 44 54zM437 162c53-5 72-34 55-54-37-1-53 23-55 54zM436 99c-34-21-18-64 4-65 24 26 12 44-4 65zM434 187c-37 9-77-22-67-44 29-9 63 18 67 44z" fill="#4f775a"/>
+    <path d="M436 99c-16-25-7-46 4-65 8 22 8 41-4 65zM437 162c30-9 50-30 55-54-4 31-20 52-55 54z" fill="#789365"/>
+    <path d="m79 266 108-29 117 42-112 45z" fill="#9f947c" opacity=".32"/>
+    <path d="m83 246 108-28 111 40-110 40z" fill="#f1e8d4"/>
+    <path d="m86 238 107-28 110 41-110 38z" fill="#f8efd8"/>
+    <path d="m193 210 0 78m-87-45 68-17m-61 29 68-18m29 3 57 21m-57-9 38 15" stroke="#c0c0aa" stroke-width="2" fill="none"/>
+    <path d="m77 250 94-37" stroke="#4e6461" stroke-width="7" fill="none"/>
+    <path d="m166 215 12-5-8 10z" fill="#b99468"/>
+    <ellipse cx="339" cy="302" rx="71" ry="16" fill="#94856f" opacity=".3"/>
+    <g transform="translate(271 87) rotate(9 65 100)">
+      <rect x="5" y="8" width="121" height="219" rx="23" fill="#354e4a" opacity=".2"/>
+      <rect width="120" height="216" rx="22" fill="#283734"/>
+      <rect x="6" y="6" width="108" height="204" rx="17" fill="#e9e8d8"/>
+      <rect x="36" y="12" width="48" height="10" rx="5" fill="#283734"/>
+      <circle cx="30" cy="49" r="12" fill="#98b1a4"/>
+      <path d="M50 44h45M50 52h30" stroke="#858e80" stroke-width="4" fill="none"/>
+      <rect x="15" y="74" width="90" height="57" rx="13" fill="#c5d0d8"/>
+      <path d="m26 115 19-17 15 9 31-23" stroke="#526c67" stroke-width="4" fill="none"/>
+      <circle cx="89" cy="86" r="5" fill="#e5b76e"/>
+      <rect x="15" y="140" width="90" height="21" rx="9" fill="#fffdf2"/>
+      <circle cx="28" cy="150" r="5" fill="#b7c8b8"/>
+      <path d="M42 150h45" stroke="#a4ac9e" stroke-width="3" fill="none"/>
+      <rect x="15" y="170" width="90" height="25" rx="12" fill="#f2d58e"/>
+      <path d="M41 182h38" stroke="#806e4e" stroke-width="3" fill="none"/>
+    </g>
+    <ellipse cx="137" cy="335" rx="38" ry="14" fill="#a28e70" opacity=".22"/>
+    <ellipse cx="128" cy="324" rx="34" ry="18" fill="#ede4cc"/>
+    <path d="M109 293h43v28c-4 15-36 15-43 0z" fill="#f7edd5"/>
+    <path d="M152 299c25-6 23 22-2 17" stroke="#f7edd5" stroke-width="8" fill="none"/>
+    <ellipse cx="130" cy="294" rx="21" ry="9" fill="#a69070"/>
+    <ellipse cx="130" cy="294" rx="17" ry="6" fill="#735943"/>
+  </svg>
