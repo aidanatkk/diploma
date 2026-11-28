@@ -87,4 +87,6 @@ class Vault:
 
     def close(self):
         self.db.close()
+        if self.cipher is not None and hasattr(self.cipher, 'close'):
+            self.cipher.close()
         self.cipher = None

@@ -13,3 +13,8 @@ __pycache__/
 
 .venv-android/
 .DS_Store
+.venv-ios/
+.ios-build/
+*.ipa
+*.xcarchive/
+xcuserdata/

@@ -4,7 +4,7 @@ import threading
 from pathlib import Path
 from kivy.config import Config
 from kivy.utils import platform, get_color_from_hex as hexcolor
-if platform != 'android':
+if platform not in ('android', 'ios'):
     Config.set('graphics', 'width', '420')
     Config.set('graphics', 'height', '840')
 from kivy.app import App
@@ -95,7 +95,7 @@ class SferaApp(App):
     icon = str(ROOT / 'appdata/icon.png')
 
     def build(self):
-        if platform != 'android':
+        if platform not in ('android', 'ios'):
             Window.size = (420, 840)
         Window.clearcolor = CANVAS
         Window.softinput_mode = 'below_target'
@@ -107,6 +107,9 @@ class SferaApp(App):
         self.syncing = False
         self.pending_acks = []
         self.auth_pending = False
+        self.ios_cipher = None
+        self.unlock_generation = 0
+        self.backgrounded = False
         self.dialog = None
         self.data_dir = Path(os.environ.get('SFERA_DATA_DIR', self.user_data_dir))
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -185,12 +188,16 @@ class SferaApp(App):
         modal.open()
 
     def lock_screen(self, *_):
+        self.unlock_generation += 1
         if self.dialog:
             self.dialog.dismiss()
             self.dialog = None
         if self.vault:
             self.vault.close()
         self.vault = None
+        if self.ios_cipher is not None:
+            self.ios_cipher.close()
+            self.ios_cipher = None
         self.current_id = None
         self.reset_page()
         self.heading('Your fieldwork.\nYour space.', 'Unlock to continue with Sfera.')
@@ -199,6 +206,9 @@ class SferaApp(App):
         if platform == 'android':
             self.add(text('Use your device screen lock to open the encrypted vault.', 14, MUTED))
             self.add(Pill('Unlock with device lock', self.android_unlock))
+        elif platform == 'ios':
+            self.add(text('Use Face ID, Touch ID or your device passcode to open the vault.', 14, MUTED))
+            self.add(Pill('Unlock securely', self.ios_unlock))
         else:
             fresh = not self.db_path.exists()
             self.add(text('Create a vault passphrase' if fresh else 'Enter your vault passphrase', 17))
@@ -215,7 +225,37 @@ class SferaApp(App):
                     confirmation.text = ''
             self.add(Pill('Create vault' if fresh else 'Unlock vault', unlock))
             self.add(text('Desktop development mode. The passphrase encrypts local data; there is no default PIN.', 12, MUTED))
-        self.add(text('Sfera 0.3 • Android development build', 11, MUTED))
+        self.add(text('Sfera 0.4 • Development build', 11, MUTED))
+
+    def ios_unlock(self):
+        if self.auth_pending:
+            return
+        self.auth_pending = True
+        generation = self.unlock_generation
+        existing = self.db_path.exists()
+        self.unlock_error.text = 'Waiting for device authentication…'
+
+        def worker():
+            cipher = None
+            try:
+                from .ios_crypto import IOSCipher
+                cipher = IOSCipher(existing)
+            except Exception:
+                pass
+
+            def done(_):
+                self.auth_pending = False
+                if generation != self.unlock_generation or self.backgrounded:
+                    if cipher is not None:
+                        cipher.close()
+                    return
+                if cipher is None:
+                    self.unlock_error.text = 'Unlock failed or cancelled. Check your device passcode and iOS build setup. Data was not reset.'
+                    return
+                self.ios_cipher = cipher
+                self.open_vault()
+            Clock.schedule_once(done)
+        threading.Thread(target=worker, daemon=True).start()
 
     def android_unlock(self):
         try:
@@ -255,7 +295,14 @@ class SferaApp(App):
 
     def open_vault(self, password=''):
         try:
-            cipher = self.android_cipher if platform == 'android' else desktop_cipher(self.data_dir, password)
+            if platform == 'android':
+                cipher = self.android_cipher
+            elif platform == 'ios':
+                cipher = self.ios_cipher
+                if cipher is None:
+                    raise ValueError('iOS device authentication is required.')
+            else:
+                cipher = desktop_cipher(self.data_dir, password)
             self.vault = Vault(self.db_path, cipher)
             self.unlocked_at = time.monotonic()
             for identifier in self.pending_acks:
@@ -266,6 +313,9 @@ class SferaApp(App):
             if self.vault:
                 self.vault.close()
             self.vault = None
+            if self.ios_cipher is not None:
+                self.ios_cipher.close()
+                self.ios_cipher = None
             self.unlock_error.text = 'Could not unlock. Check credentials; damaged or missing keys are not replaced.'
 
     def expire_session(self, _):
@@ -273,14 +323,22 @@ class SferaApp(App):
             self.lock_screen()
 
     def on_pause(self):
+        self.backgrounded = True
         if self.vault:
             self.lock_screen()
         return True
 
+    def on_resume(self):
+        self.backgrounded = False
+
     def on_stop(self):
+        self.unlock_generation += 1
         if self.vault:
             self.vault.close()
             self.vault = None
+        if self.ios_cipher is not None:
+            self.ios_cipher.close()
+            self.ios_cipher = None
 
     def safe(self, action):
         try:
@@ -548,7 +606,7 @@ class SferaApp(App):
         self.heading('Profile', 'Interviewer • pilot build')
         for title, description in [
             ('Local vault', 'Answers and API credentials are encrypted before writing to SQLite.'),
-            ('Device access', 'Android device credentials protect key use.' if platform == 'android' else 'Desktop passphrase mode for development.'),
+            ('Device access', {'android': 'Android device credentials protect key use.', 'ios': 'iOS Keychain protects the vault key.'}.get(platform, 'Desktop passphrase mode for development.')),
             ('Session lock', 'Locks when backgrounded and after four minutes. Unlock to continue.')]:
             card = Surface(orientation='vertical', padding=dp(18), spacing=dp(6), size_hint_y=None, height=dp(118))
             card.add_widget(text(title, 18))
@@ -556,7 +614,7 @@ class SferaApp(App):
             self.add(card)
         self.add(Pill('Research server', self.server_settings))
         self.add(Pill('Lock app', self.lock_screen, fill=SOFT))
-        self.add(text('Sfera 0.3 • Development version\nAndroid key handling requires testing on a real device. Pilot templates are included; study administration is not yet implemented.', 12, MUTED))
+        self.add(text('Sfera 0.4 • Development version\nMobile key handling requires testing on real devices. Pilot templates are included; study administration is not yet implemented.', 12, MUTED))
 
     def server_settings(self):
         if not self.vault:
