@@ -10,3 +10,6 @@ __pycache__/
 .env
 *.pem
 *.key
+
+.venv-android/
+.DS_Store
