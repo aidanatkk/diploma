@@ -230,6 +230,7 @@ class SferaApp(App):
     def ios_unlock(self):
         if self.auth_pending:
             return
+
         self.auth_pending = True
         generation = self.unlock_generation
         existing = self.db_path.exists()
@@ -237,24 +238,80 @@ class SferaApp(App):
 
         def worker():
             cipher = None
+            print('[SferaUI] Worker started', flush=True)
+
             try:
                 from .ios_crypto import IOSCipher
                 cipher = IOSCipher(existing)
-            except Exception:
-                pass
+                print('[SferaUI] Swift returned successfully', flush=True)
+            except Exception as exc:
+                print(
+                    '[SferaUI] Bridge failed:',
+                    type(exc).__name__,
+                    flush=True
+                )
 
             def done(_):
+                print(
+                    '[SferaUI] UI callback:',
+                    'backgrounded=', self.backgrounded,
+                    'generation_changed=',
+                    generation != self.unlock_generation,
+                    flush=True
+                )
                 self.auth_pending = False
-                if generation != self.unlock_generation or self.backgrounded:
+
+                if generation != self.unlock_generation:
                     if cipher is not None:
                         cipher.close()
                     return
-                if cipher is None:
-                    self.unlock_error.text = 'Unlock failed or cancelled. Check your device passcode and iOS build setup. Data was not reset.'
+
+                try:
+                    from pyobjus import autoclass
+                    application = autoclass(
+                        'UIApplication'
+                    ).sharedApplication()
+                    native_state = application.applicationState
+                    state = int(
+                        native_state() if callable(native_state)
+                        else native_state
+                    )
+                    self.backgrounded = state != 0
+                    print('[SferaUI] Native app state:', state, flush=True)
+                except Exception as exc:
+                    self.backgrounded = True
+                    print(
+                        '[SferaUI] State check failed:',
+                        repr(exc),
+                        flush=True
+                    )
+                
+                if self.backgrounded:
+                    if cipher is not None:
+                        cipher.close()
+                    self.unlock_error.text = (
+                        'App was inactive. Return to Sfera and retry.'
+                    )
                     return
+
+                if cipher is None:
+                    self.unlock_error.text = (
+                        'Unlock failed or cancelled. Please retry.'
+                    )
+                    return
+
+                print('[SferaUI] Opening vault', flush=True)
                 self.ios_cipher = cipher
                 self.open_vault()
-            Clock.schedule_once(done)
+                print(
+                    '[SferaUI] Vault open:',
+                    self.vault is not None,
+                    flush=True
+                )
+
+            print('[SferaUI] Scheduling UI callback', flush=True)
+            Clock.schedule_once(done, 0.3)
+
         threading.Thread(target=worker, daemon=True).start()
 
     def android_unlock(self):
@@ -585,7 +642,7 @@ class SferaApp(App):
                 except Exception:
                     failure = True
                     break
-            def done(_):
+            def done(_, attempts=0):
                 self.syncing = False
                 self.pending_acks.extend(accepted)
                 if self.vault:

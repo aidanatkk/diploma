@@ -21,46 +21,134 @@ final class SferaVault: NSObject {
 
     @objc(unlock:)
     func unlock(_ allowCreate: Bool) -> Bool {
+        print("[SferaAuth] Unlock started")
+
+        guard !Thread.isMainThread else {
+            print("[SferaAuth] Refused: called on main thread")
+            return false
+        }
+
         mutex.lock()
         defer { mutex.unlock() }
         sessionKey = nil
+
         let context = LAContext()
         defer { context.invalidate() }
         context.localizedReason = "Unlock your Sfera research vault"
+
         var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+        guard context.canEvaluatePolicy(
+            .deviceOwnerAuthentication,
+            error: &authError
+        ) else {
+            print("[SferaAuth] Authentication unavailable:",
+                  authError?.code ?? 0)
             return false
         }
+
+        let finished = DispatchSemaphore(value: 0)
+        let resultLock = NSLock()
+        var authenticated = false
+
+        print("[SferaAuth] Requesting authentication")
+
+        context.evaluatePolicy(
+            .deviceOwnerAuthentication,
+            localizedReason: "Unlock your encrypted research vault"
+        ) { success, error in
+            print("[SferaAuth] Authentication result:", success)
+            if let error = error {
+                print("[SferaAuth] Authentication error:",
+                      (error as NSError).code)
+            }
+
+            resultLock.lock()
+            authenticated = success
+            resultLock.unlock()
+            finished.signal()
+        }
+
+        guard finished.wait(timeout: .now() + 60) == .success else {
+            print("[SferaAuth] Authentication timed out")
+            return false
+        }
+
+        resultLock.lock()
+        let allowed = authenticated
+        resultLock.unlock()
+
+        guard allowed else {
+            print("[SferaAuth] Authentication denied")
+            return false
+        }
+
+        print("[SferaAuth] Authentication accepted")
+
         var request = query()
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         request[kSecUseAuthenticationContext as String] = context
+
         var result: CFTypeRef?
+
+        print("[SferaAuth] Reading Keychain")
         var status = SecItemCopyMatching(request as CFDictionary, &result)
-        // Missing key is distinct from denied access, cancellation or corruption.
+        print("[SferaAuth] Keychain status:", status)
+
         if status == errSecItemNotFound && allowCreate {
+            print("[SferaAuth] Creating new key")
+
             var error: Unmanaged<CFError>?
             guard let access = SecAccessControlCreateWithFlags(
-                nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                .userPresence, &error) else { return false }
+                nil,
+                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                .userPresence,
+                &error
+            ) else {
+                print("[SferaAuth] Access control creation failed")
+                return false
+            }
+
             var bytes = Data(count: 32)
             let randomStatus = bytes.withUnsafeMutableBytes { buffer in
-                SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
+                SecRandomCopyBytes(
+                    kSecRandomDefault,
+                    buffer.count,
+                    buffer.baseAddress!
+                )
             }
-            guard randomStatus == errSecSuccess else { return false }
+
+            guard randomStatus == errSecSuccess else {
+                print("[SferaAuth] Key generation failed:", randomStatus)
+                return false
+            }
+
             var item = query()
             item[kSecAttrAccessControl as String] = access
             item[kSecValueData as String] = bytes
+
             let added = SecItemAdd(item as CFDictionary, nil)
             bytes.resetBytes(in: 0..<bytes.count)
-            guard added == errSecSuccess || added == errSecDuplicateItem else { return false }
-            // Read even a newly created key through the authenticated Keychain path.
+            print("[SferaAuth] Key creation status:", added)
+
+            guard added == errSecSuccess || added == errSecDuplicateItem else {
+                return false
+            }
+
+            print("[SferaAuth] Reading newly created key")
             status = SecItemCopyMatching(request as CFDictionary, &result)
+            print("[SferaAuth] Second Keychain status:", status)
         }
-        guard status == errSecSuccess, let bytes = result as? Data, bytes.count == 32 else {
+
+        guard status == errSecSuccess,
+              let bytes = result as? Data,
+              bytes.count == 32 else {
+            print("[SferaAuth] Key unavailable or invalid")
             return false
         }
+
         sessionKey = SymmetricKey(data: bytes)
+        print("[SferaAuth] Unlock completed")
         return true
     }
 
