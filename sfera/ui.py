@@ -11,7 +11,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.core.image import Image as CoreImage
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, RoundedRectangle, Line
 from kivy.metrics import dp, sp
 from kivy.properties import ListProperty
 from kivy.uix.behaviors import ButtonBehavior
@@ -83,14 +83,39 @@ def study_art(study, wide=False):
 
 
 class StudyCard(ButtonBehavior, FloatLayout):
-    def __init__(self, study, action):
+    def __init__(self, study, completed, action):
         super().__init__()
-        self.add_widget(Artwork(study_art(study), pos_hint={'x': 0, 'y': 0}))
-        panel = Surface(fill=(.09, .11, .08, .83), radius=14,
-                        size_hint=(.94, None), height=dp(64),
-                        pos_hint={'center_x': .5, 'top': .97}, padding=dp(9))
-        panel.add_widget(text(study['title'], 17, height=46))
-        self.add_widget(panel)
+        cover = ASSETS / f"cover-{study['id']}.png"
+        self.add_widget(Artwork(cover if cover.is_file() else study_art(study),
+                                pos_hint={'x': 0, 'y': 0}))
+        display_title = {'Life in our city': 'Life in\nour city', 'Digital habits': 'Digital\nhabits'}.get(study['title'], study['title'])
+        title = text(display_title, 24)
+        title.size_hint = (.78, None)
+        title.pos_hint = {'x': .08, 'top': .94}
+        self.add_widget(title)
+        count = text(f"{completed} / {study['target']}", 11)
+        count.size_hint_x = .8
+        count.pos_hint = {'x': .08, 'y': .035}
+        self.add_widget(count)
+        self.bind(on_release=lambda *_: action())
+
+
+class HomeAction(ButtonBehavior, Surface):
+    def __init__(self, title, subtitle, icon, action, light=False):
+        super().__init__(fill=INK if light else PANEL, radius=22, spacing=dp(12),
+                         padding=[dp(17), dp(10)], size_hint_y=None, height=dp(75))
+        colour = CANVAS if light else INK
+        self.add_widget(Image(source=str(ASSETS / f'field-{icon}.png'), color=colour,
+                              size_hint=(None, None), size=(dp(24), dp(24)),
+                              pos_hint={'center_y': .5}))
+        copy = BoxLayout(orientation='vertical')
+        copy.add_widget(text(title, 18, colour, height=29))
+        copy.add_widget(text(subtitle, 12, SOFT if light else MUTED, height=21))
+        self.add_widget(copy)
+        arrow = Surface(radius=20, fill=CANVAS if light else LIME,
+                        size_hint=(None, None), size=(dp(33), dp(33)), pos_hint={'center_y': .5})
+        arrow.add_widget(Label(text='›', color=INK if light else CANVAS, font_size=sp(24)))
+        self.add_widget(arrow)
         self.bind(on_release=lambda *_: action())
 
 
@@ -191,9 +216,11 @@ class SferaApp(App):
             self.header.add_widget(Pill('Save & exit', self.exit_form, fill=SOFT, height=36))
         else:
             self.header.add_widget(text('sfera.', 26, bold=True))
-            self.header.add_widget(text('FIELD RESEARCH', 9, MUTED))
+            if not self.vault:
+                self.header.add_widget(text('FIELD RESEARCH', 9, MUTED))
         if self.vault and not form:
-            self.header.add_widget(Pill('Lock', self.lock_screen, fill=SOFT, size_hint_x=.45, height=36))
+            if self.tab != 'Home':
+                self.header.add_widget(Pill('Lock', self.lock_screen, fill=SOFT, size_hint_x=.45, height=36))
             self.nav = Surface(fill=PANEL, radius=32, size_hint=(.92, None), height=dp(62),
                                pos_hint={'center_x': .5, 'y': .018}, padding=dp(6), spacing=dp(4))
             for name in ('Home', 'Forms', 'Sync', 'Profile'):
@@ -453,28 +480,36 @@ class SferaApp(App):
 
     def home(self):
         records = self.vault.all()
-        self.heading('My fieldwork')
+        self.add(text('My fieldwork', 44, height=78))
         quick = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
         for label, status in [('All', None), ('Drafts', 'draft'), ('Ready', 'ready')]:
-            quick.add_widget(Pill(label, lambda s=status: self.filter_forms(s),
-                                  fill=LIME if status is None else SOFT, height=38))
+            chip = Pill(label, lambda s=status: self.filter_forms(s), fill=PANEL, height=36,
+                        size_hint_x=None, width=dp(60 if status is None else 72))
+            if status is None:
+                with chip.canvas.after:
+                    Color(*LIME)
+                    outline = Line(width=dp(.8))
+                def position_outline(widget, *_):
+                    outline.rounded_rectangle = (*widget.pos, *widget.size, dp(18))
+                chip.bind(pos=position_outline, size=position_outline)
+                position_outline(chip)
+            quick.add_widget(chip)
         self.add(quick)
-        cards = GridLayout(cols=2, spacing=dp(10), row_default_height=dp(202),
+        self.add(Widget(size_hint_y=None, height=dp(5)))
+        cards = GridLayout(cols=2, spacing=dp(10), row_default_height=min(dp(254), max(dp(182), Window.height * .30)),
                            row_force_default=True, size_hint_y=None)
         cards.bind(minimum_height=cards.setter('height'))
         for study in STUDIES:
-            cards.add_widget(StudyCard(study, lambda key=study['id']: self.start_response(key)))
+            completed = sum(r['study'] == study['id'] and r['status'] != 'draft' for r in records)
+            cards.add_widget(StudyCard(study, completed, lambda key=study['id']: self.start_response(key)))
         self.add(cards)
         draft = next((r for r in records if r['status'] == 'draft'), None)
         if draft:
-            self.add(Pill('Continue interview  ·  ' + study_for(draft)['title'],
-                          lambda: self.show_record(draft['id']), fill=PANEL, height=64))
+            self.add(HomeAction('Continue interview', study_for(draft)['title'] + '  ·  Draft',
+                                'forms', lambda: self.show_record(draft['id'])))
         ready = sum(r['status'] == 'ready' for r in records)
-        self.add(Pill(f'Ready to sync   ·   {ready}', lambda: self.go('Sync'),
-                      fill=INK, colour=CANVAS, height=62))
-        for study in STUDIES:
-            completed = sum(r['study'] == study['id'] and r['status'] != 'draft' for r in records)
-            self.add(text(f"{study['title']}   ·   {completed} / {study['target']} responses", 12, MUTED))
+        subtitle = f"{ready} interview" if ready == 1 else f"{ready} interviews"
+        self.add(HomeAction('Ready to sync', subtitle, 'sync', lambda: self.go('Sync'), light=True))
 
     def filter_forms(self, status):
         if status:
