@@ -1,5 +1,9 @@
 """SQLite stores authenticated ciphertext, never raw answers or API tokens."""
 import json
+import os
+import hashlib
+import hmac
+import re
 import sqlite3
 from pathlib import Path
 from .crypto import IntegrityError
@@ -19,10 +23,11 @@ class Vault:
         try:
             row = self.db.execute("SELECT blob FROM metadata WHERE id='check'").fetchone()
             if row:
-                if cipher.decrypt(row[0], 'sfera:v1:check') != 'sfera-vault-v1':
+                header = cipher.decrypt(row[0], 'sfera:v1:check')
+                if header != 'sfera-vault-v1' and json.loads(header).get('format') != 2:
                     raise IntegrityError('Invalid vault header.')
             else:
-                if self.db.execute('SELECT COUNT(*) FROM records').fetchone()[0]:
+                if self.db.execute('SELECT EXISTS(SELECT 1 FROM records UNION ALL SELECT 1 FROM metadata)').fetchone()[0]:
                     raise IntegrityError('Vault header missing. Data was not reset.')
                 with self.db:
                     self.db.execute("INSERT INTO metadata VALUES ('check',?)",
@@ -75,6 +80,53 @@ class Vault:
         if record['status'] == 'ready':
             record.update(status='sent', synced=now(), updated=now())
             self._write(record)
+
+    def account(self):
+        row = self.db.execute("SELECT blob FROM metadata WHERE id='check'").fetchone()
+        raw = self.cipher.decrypt(row[0], 'sfera:v1:check')
+        return {} if raw == 'sfera-vault-v1' else json.loads(raw)
+
+    def _save_account(self, account):
+        blob = self.cipher.encrypt(canonical(account), 'sfera:v1:check')
+        self.db.execute("UPDATE metadata SET blob=? WHERE id='check'", (blob,))
+
+    def bind_account(self, profile, settings):
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            account = self.account()
+            if account and account['profile']['id'] != profile['id']:
+                raise ValueError('This vault belongs to another account.')
+            if account and self.settings()['url'] != settings['url']:
+                raise ValueError('This vault belongs to another server.')
+            account.update(format=2, profile=profile)
+            self._save_account(account)
+            blob = self.cipher.encrypt(canonical(settings), 'sfera:v1:settings')
+            self.db.execute("INSERT OR REPLACE INTO metadata VALUES ('settings',?)", (blob,))
+
+    def set_pin(self, pin):
+        if not re.fullmatch(r'[0-9]{6,12}', pin) or len(set(pin)) == 1 or pin in '01234567890123456789' or pin in '98765432109876543210':
+            raise ValueError('Choose 6–12 digits without simple repetitions or sequences.')
+        with self.db:
+            account = self.account()
+            if not account:
+                raise ValueError('Connect an account first.')
+            salt = os.urandom(16)
+            account['pin'] = dict(salt=salt.hex(), verifier=hashlib.pbkdf2_hmac(
+                'sha256', pin.encode(), salt, 600000).hex(), failures=0)
+            self._save_account(account)
+
+    def verify_pin(self, pin):
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            account = self.account()
+            state = account['pin']
+            if state['failures'] >= 10:
+                return False
+            candidate = hashlib.pbkdf2_hmac('sha256', pin.encode(), bytes.fromhex(state['salt']), 600000)
+            ok = hmac.compare_digest(candidate.hex(), state['verifier'])
+            state['failures'] = 0 if ok else state['failures'] + 1
+            self._save_account(account)
+            return ok
 
     def settings(self):
         row = self.db.execute("SELECT blob FROM metadata WHERE id='settings'").fetchone()

@@ -41,3 +41,22 @@ def send_response(base, token, record):
                 ack.get('accepted') is not True or ack.get('digest') != expected):
             raise ValueError('The server did not confirm this exact response.')
     return record['id']
+
+
+def account_request(base, token, action, fields):
+    from urllib.error import HTTPError
+    url = validate_url(base) + '/v1/account/' + action
+    request = Request(url, data=canonical(fields).encode(), method='POST', headers={
+        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+    client = build_opener(HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where())), NoRedirect())
+    try:
+        with client.open(request, timeout=20) as response:
+            profile = json.loads(response.read(4096))
+    except HTTPError as error:
+        messages = {401: 'Check the password and device token.', 403: 'Device access denied.',
+                    409: 'Username or device already registered.', 422: 'Check the profile fields.',
+                    429: 'Too many attempts. Retry in 15 minutes.'}
+        raise ValueError(messages.get(error.code, 'Account server unavailable.')) from None
+    from uuid import UUID
+    UUID(profile['id'])
+    return {key: profile[key] for key in ('id', 'username', 'nickname')}

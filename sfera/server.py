@@ -1,5 +1,9 @@
 """Pilot server with per-device credentials. Deploy behind trusted HTTPS; not a production IAM service."""
 import argparse
+import re
+import json
+import time
+import unicodedata
 import base64
 import secrets
 import hashlib
@@ -8,10 +12,13 @@ import os
 import sqlite3
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from .passwords import PASSWORD_HINT, valid_new_password
 from .model import canonical, validate_complete
 
 
@@ -23,6 +30,12 @@ class Submission(BaseModel):
     answers: dict[str, Any] = Field(max_length=20)
     created: str = Field(max_length=40)
     completed: str = Field(max_length=40)
+
+
+class AccountInput(BaseModel):
+    username: str = Field(default='', max_length=32)
+    nickname: str = Field(default='', max_length=64)
+    password: str = Field(default='', max_length=256)
 
 
 def database_path():
@@ -55,6 +68,10 @@ def initialize(database, key, migrate=False):
             db.execute('ALTER TABLE responses RENAME TO legacy_responses')
         db.execute('CREATE TABLE IF NOT EXISTS responses (id TEXT PRIMARY KEY, digest TEXT NOT NULL, ciphertext BLOB NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS devices (name TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, revoked INTEGER NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, login BLOB UNIQUE, salt BLOB, verifier BLOB, profile BLOB)')
+        db.execute('CREATE TABLE IF NOT EXISTS memberships (device TEXT PRIMARY KEY, account TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS login_limits (id TEXT PRIMARY KEY, failures INTEGER, since INTEGER)')
+        db.execute('CREATE TABLE IF NOT EXISTS response_owners (id TEXT PRIMARY KEY, account TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS server_key (slot INTEGER PRIMARY KEY CHECK(slot=1), fingerprint TEXT NOT NULL)')
         db.execute('INSERT OR IGNORE INTO server_key VALUES (1, ?)', (fingerprint,))
         if db.execute('SELECT fingerprint FROM server_key').fetchone()[0] != fingerprint:
@@ -88,6 +105,92 @@ def create_app(database=None, key=None):
     cipher = AESGCM(key)
     api = FastAPI(title='Sfera pilot research API', docs_url=None, redoc_url=None)
 
+    @api.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # Validation errors can contain the original request, including credentials.
+        return JSONResponse(status_code=422, content={'detail': 'Invalid request fields'})
+
+    def active_device(db, authorization):
+        digest = hashlib.sha256(authorization.removeprefix('Bearer ').encode()).hexdigest()
+        row = db.execute('SELECT name FROM devices WHERE token_hash=? AND revoked=0', (digest,)).fetchone()
+        if not authorization.startswith('Bearer ') or not row:
+            raise HTTPException(401, 'Invalid credentials')
+        return row[0]
+
+    def lookup(username):
+        return hmac.digest(key, b'login:' + username.lower().encode(), 'sha256')
+
+    def public_profile(db, identifier):
+        blob = db.execute('SELECT profile FROM accounts WHERE id=?', (identifier,)).fetchone()[0]
+        return json.loads(cipher.decrypt(blob[:12], blob[12:], identifier.encode()))
+
+    def check_password(value, salt):
+        return hashlib.pbkdf2_hmac('sha256', unicodedata.normalize('NFC', value).encode(), salt, 600000)
+
+    @api.post('/v1/account/{action}')
+    def account(action: str, data: AccountInput, authorization: str = Header(default='')):
+        if action not in ('register', 'login', 'profile', 'edit'):
+            raise HTTPException(404)
+        with sqlite3.connect(database, timeout=10) as db:
+            db.execute('BEGIN IMMEDIATE')
+            device = active_device(db, authorization)
+            bound = db.execute('SELECT account FROM memberships WHERE device=?', (device,)).fetchone()
+            if action == 'profile':
+                if not bound:
+                    raise HTTPException(403)
+                return public_profile(db, bound[0])
+            if not re.fullmatch(r'[A-Za-z0-9_]{3,32}', data.username):
+                raise HTTPException(422, 'Username must contain 3–32 letters, digits or underscores')
+            name = unicodedata.normalize('NFC', data.nickname.strip())
+            if action in ('register', 'edit') and (not name or not name.isprintable()):
+                raise HTTPException(422, 'Enter a display name')
+            index = lookup(data.username)
+            if action == 'edit':
+                if not bound:
+                    raise HTTPException(403)
+                identifier = bound[0]
+            else:
+                identifier = None
+            selectors = ['device:' + device, 'user:' + index.hex()]
+            now = int(time.time())
+            for selector in selectors:
+                recent = db.execute('SELECT failures, since FROM login_limits WHERE id=?', (selector,)).fetchone()
+                if recent and recent[0] >= 8 and recent[1] > now - 900:
+                    raise HTTPException(429, 'Try again later')
+            if action == 'register':
+                if not valid_new_password(data.password):
+                    raise HTTPException(422, PASSWORD_HINT)
+                if bound or db.execute('SELECT id FROM accounts WHERE login=?', (index,)).fetchone():
+                    raise HTTPException(409, 'Account or device already registered')
+                identifier = str(uuid4())
+                salt = os.urandom(16)
+                profile = dict(id=identifier, username=data.username, nickname=name)
+                db.execute('INSERT INTO accounts VALUES (?,?,?,?,?)', (identifier, index, salt,
+                           check_password(data.password, salt), seal(cipher, identifier, canonical(profile))))
+            else:
+                row = (db.execute('SELECT id,salt,verifier FROM accounts WHERE id=?', (identifier,))
+                       if identifier else db.execute('SELECT id,salt,verifier FROM accounts WHERE login=?', (index,))).fetchone()
+                candidate = check_password(data.password, row[1] if row else bytes(16))
+                if not row or not hmac.compare_digest(candidate, row[2]) or (bound and bound[0] != row[0]):
+                    for selector in selectors:
+                        db.execute("""INSERT INTO login_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET
+                                      failures=CASE WHEN since<=? THEN 1 ELSE failures+1 END,
+                                      since=CASE WHEN since<=? THEN excluded.since ELSE since END""",
+                                   (selector, now, now-900, now-900))
+                    db.commit()
+                    raise HTTPException(401, 'Invalid credentials')
+                identifier = row[0]
+                if action == 'edit':
+                    profile = dict(id=identifier, username=data.username, nickname=name)
+                    try:
+                        db.execute('UPDATE accounts SET login=?,profile=? WHERE id=?',
+                                   (index, seal(cipher, identifier, canonical(profile)), identifier))
+                    except sqlite3.IntegrityError:
+                        raise HTTPException(409, 'Username unavailable')
+            db.execute('INSERT OR IGNORE INTO memberships VALUES (?,?)', (device, identifier))
+            db.executemany('DELETE FROM login_limits WHERE id=?', [(v,) for v in selectors])
+            return public_profile(db, identifier)
+
     @api.post('/v1/responses')
     def accept(data: Submission, authorization: str = Header(default=''), idempotency_key: str = Header(default='')):
         if not authorization.startswith('Bearer '):
@@ -116,8 +219,11 @@ def create_app(database=None, key=None):
             db.execute('BEGIN IMMEDIATE')
             if not db.execute(lookup, (token_hash,)).fetchone():
                 raise HTTPException(401, 'Invalid device token')
-            db.execute('INSERT OR IGNORE INTO responses VALUES (?,?,?)',
+            inserted = db.execute('INSERT OR IGNORE INTO responses VALUES (?,?,?)',
                        (data.id, digest, seal(cipher, data.id, encoded)))
+            if inserted.rowcount:
+                db.execute('INSERT INTO response_owners SELECT ?,account FROM memberships WHERE device=?',
+                           (data.id, active_device(db, authorization)))
             stored = db.execute('SELECT digest FROM responses WHERE id=?', (data.id,)).fetchone()[0]
             if not hmac.compare_digest(stored, digest):
                 raise HTTPException(409, 'This ID already belongs to a different response')

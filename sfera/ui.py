@@ -24,10 +24,11 @@ from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
+from .passwords import PASSWORD_HINT, valid_new_password
 from .model import ROOT, STUDIES, study_for, new_response, validate_answer
 from .storage import Vault
 from .crypto import AndroidCipher, desktop_cipher
-from .sync import send_response, validate_url
+from .sync import account_request, send_response, validate_url
 
 INK = hexcolor('#f7f5e9')
 MUTED = hexcolor('#c5c7b9')
@@ -149,6 +150,24 @@ def field(hint, value='', password=False, multiline=False):
                      write_tab=False)
 
 
+class SecretField(BoxLayout):
+    """Masked on creation and submission. The switch only affects this entry."""
+    def __init__(self, hint):
+        super().__init__(size_hint_y=None, height=dp(48), spacing=dp(6))
+        self.entry = field(hint, password=True)
+        self.add_widget(self.entry)
+        self.switch = Pill('Show', self.toggle, fill=SOFT, size_hint_x=None, width=dp(68))
+        self.add_widget(self.switch)
+
+    def toggle(self):
+        self.entry.password = not self.entry.password
+        self.switch.caption.text = 'Show' if self.entry.password else 'Hide'
+
+    def conceal(self):
+        self.entry.password = True
+        self.switch.caption.text = 'Show'
+
+
 class SferaApp(App):
     title = 'Sfera'
     icon = str(ROOT / 'appdata/icon.png')
@@ -166,6 +185,7 @@ class SferaApp(App):
         self.syncing = False
         self.pending_acks = []
         self.auth_pending = False
+        self.account_ready = False
         self.ios_cipher = None
         self.unlock_generation = 0
         self.backgrounded = False
@@ -218,7 +238,7 @@ class SferaApp(App):
             self.header.add_widget(text('sfera.', 26, bold=True))
             if not self.vault:
                 self.header.add_widget(text('FIELD RESEARCH', 9, MUTED))
-        if self.vault and not form:
+        if self.vault and self.account_ready and not form:
             if self.tab != 'Home':
                 self.header.add_widget(Pill('Lock', self.lock_screen, fill=SOFT, size_hint_x=.45, height=36))
             self.nav = Surface(fill=PANEL, radius=32, size_hint=(.92, None), height=dp(62),
@@ -250,6 +270,7 @@ class SferaApp(App):
 
     def lock_screen(self, *_):
         self.unlock_generation += 1
+        self.account_ready = False
         if self.dialog:
             self.dialog.dismiss()
             self.dialog = None
@@ -276,17 +297,20 @@ class SferaApp(App):
         else:
             fresh = not self.db_path.exists()
             self.add(text('Create a vault passphrase' if fresh else 'Enter your vault passphrase', 17))
-            password = self.add(field('At least 10 characters' if fresh else 'Passphrase', password=True))
-            confirmation = self.add(field('Repeat passphrase', password=True)) if fresh else None
+            password = self.add(SecretField('At least 10 characters' if fresh else 'Passphrase'))
+            confirmation = self.add(SecretField('Repeat passphrase')) if fresh else None
 
             def unlock():
-                if confirmation and password.text != confirmation.text:
+                password.conceal()
+                if confirmation:
+                    confirmation.conceal()
+                if confirmation and password.entry.text != confirmation.entry.text:
                     self.unlock_error.text = 'The passphrases do not match.'
                     return
-                self.open_vault(password.text)
-                password.text = ''
+                self.open_vault(password.entry.text)
+                password.entry.text = ''
                 if confirmation:
-                    confirmation.text = ''
+                    confirmation.entry.text = ''
             self.add(Pill('Create vault' if fresh else 'Unlock vault', unlock))
             self.add(text('Desktop development mode. The passphrase encrypts local data; there is no default PIN.', 12, MUTED))
 
@@ -381,6 +405,9 @@ class SferaApp(App):
         threading.Thread(target=worker, daemon=True).start()
 
     def android_unlock(self):
+        if self.auth_pending:
+            return
+        self.android_generation = self.unlock_generation
         try:
             from android.runnable import run_on_ui_thread
             from jnius import autoclass, cast
@@ -405,16 +432,16 @@ class SferaApp(App):
             self.unlock_error.text = 'Android key access failed. Check the device lock. Existing data was not reset.'
 
     def auth_result(self, request, result, intent):
-        if request != 7412:
+        if request != 7412 or not self.auth_pending:
             return
 
         def complete(_):
             self.auth_pending = False
-            if result == -1:
+            if result == -1 and not self.backgrounded and self.android_generation == self.unlock_generation:
                 self.open_vault()
             else:
                 self.unlock_error.text = 'Unlock cancelled.'
-        Clock.schedule_once(complete)
+        Clock.schedule_once(complete, .25)
 
     def open_vault(self, password=''):
         try:
@@ -431,7 +458,17 @@ class SferaApp(App):
             for identifier in self.pending_acks:
                 self.vault.mark_sent(identifier)
             self.pending_acks.clear()
-            self.go('Home')
+            account = self.vault.account()
+            if not account:
+                self.account_screen()
+            elif platform == 'android':
+                if not account.get('pin') or account['pin']['failures'] >= 10:
+                    self.account_screen('login', recovery=True)
+                else:
+                    self.pin_screen()
+            else:
+                self.account_ready = True
+                self.go('Home')
         except Exception:
             if self.vault:
                 self.vault.close()
@@ -447,6 +484,9 @@ class SferaApp(App):
 
     def on_pause(self):
         self.backgrounded = True
+        for widget in self.content.children:
+            if isinstance(widget, SecretField):
+                widget.conceal()
         if self.vault:
             self.lock_screen()
         return True
@@ -472,7 +512,7 @@ class SferaApp(App):
             return None
 
     def go(self, tab):
-        if not self.vault:
+        if not self.account_ready or not self.vault:
             return
         self.tab, self.current_id = tab, None
         self.reset_page()
@@ -738,8 +778,129 @@ class SferaApp(App):
             Clock.schedule_once(done)
         threading.Thread(target=worker, daemon=True).start()
 
+    def account_screen(self, mode='login', recovery=False):
+        self.reset_page()
+        vault = self.vault
+        settings = vault.settings()
+        local = vault.account().get('profile', {})
+        edit = mode == 'edit'
+        self.heading({'login': 'Sign in', 'register': 'Create account', 'edit': 'Edit profile'}[mode],
+                     'Connect to your research server. Your interviews stay on this device.')
+        if not local:
+            url = self.add(field('Research server · https://…', settings.get('url', '')))
+        if not local or (local and mode == 'login'):
+            token = self.add(SecretField('Token issued for this device'))
+            token.entry.text = settings.get('token', '')
+        username = self.add(field('Username', local.get('username', '')))
+        nickname = self.add(field('Display name', local.get('nickname', ''))) if mode != 'login' else None
+        if mode == 'register':
+            self.add(text(PASSWORD_HINT, 13, MUTED))
+        password = self.add(SecretField('Account password'))
+        confirm = self.add(SecretField('Repeat account password')) if mode == 'register' else None
+        message = self.add(text('', 13, MUTED, height=46))
+        def submit():
+            secret = password.entry.text
+            password.conceal()
+            if confirm:
+                confirm.conceal()
+                if not valid_new_password(secret):
+                    message.text = PASSWORD_HINT
+                    return
+                if secret != confirm.entry.text:
+                    message.text = 'The passwords do not match.'
+                    return
+            try:
+                base = validate_url(settings['url'] if local else url.text.strip())
+                credential = settings['token'] if edit else token.entry.text.strip()
+                if not credential:
+                    raise ValueError('Enter the device token from your administrator.')
+            except ValueError as exc:
+                message.text = str(exc)
+                return
+            fields = dict(username=username.text.strip(), password=secret)
+            if nickname:
+                fields['nickname'] = nickname.text.strip()
+            button.disabled = True
+            password.entry.text = ''
+            if confirm:
+                confirm.entry.text = ''
+            message.text = 'Connecting…'
+            def worker():
+                try:
+                    result = account_request(base, credential, mode, fields)
+                    error = ''
+                except ValueError as exc:
+                    result, error = None, str(exc)
+                except Exception:
+                    result, error = None, 'Could not connect. Check the HTTPS address and connection.'
+                def done(_):
+                    if self.vault is not vault or message.parent is None:
+                        return
+                    button.disabled = False
+                    if error:
+                        message.text = error
+                        return
+                    try:
+                        vault.bind_account(result, dict(url=base, token=credential))
+                    except ValueError as exc:
+                        message.text = str(exc)
+                        return
+                    if platform == 'android' and (recovery or not vault.account().get('pin')):
+                        self.pin_screen(setup=True)
+                    else:
+                        self.account_ready = True
+                        self.go('Profile' if edit else 'Home')
+                Clock.schedule_once(done)
+            threading.Thread(target=worker, daemon=True).start()
+        button = self.add(Pill('Save profile' if edit else ('Create account' if confirm else 'Sign in'), submit))
+        if not local:
+            other = 'register' if mode == 'login' else 'login'
+            self.add(Pill('Create account' if other == 'register' else 'Already registered? Sign in',
+                          lambda: self.account_screen(other), fill=SOFT))
+        elif edit:
+            self.add(Pill('Cancel', lambda: self.go('Profile'), fill=SOFT))
+
+    def pin_screen(self, setup=False):
+        self.reset_page()
+        self.heading('Create your Sfera PIN' if setup else 'Unlock with Sfera PIN')
+        pin = self.add(SecretField('6–12 digits'))
+        pin.entry.input_filter = 'int'
+        repeat = self.add(SecretField('Repeat PIN')) if setup else None
+        message = self.add(text('', 13, MUTED, height=48))
+        def submit():
+            value = pin.entry.text
+            pin.conceal()
+            pin.entry.text = ''
+            if setup:
+                repeat.conceal()
+                matches = value == repeat.entry.text
+                repeat.entry.text = ''
+                if not matches:
+                    message.text = 'The PINs do not match.'
+                    return
+                try:
+                    self.vault.set_pin(value)
+                except ValueError as exc:
+                    message.text = str(exc)
+                    return
+            elif not self.vault.verify_pin(value):
+                if self.vault.account()['pin']['failures'] >= 10:
+                    self.account_screen('login', recovery=True)
+                else:
+                    message.text = 'Incorrect PIN.'
+                return
+            self.account_ready = True
+            self.go('Home')
+        self.add(Pill('Save PIN' if setup else 'Unlock', lambda: self.safe(submit)))
+        if not setup:
+            self.add(Pill('Reset using account password', lambda: self.account_screen('login', recovery=True), fill=SOFT))
+
     def profile(self):
-        self.heading('Profile', 'Interviewer • pilot build')
+        local = self.vault.account()['profile']
+        self.heading(local['nickname'], '@' + local['username'])
+        self.add(Pill('Edit profile', lambda: self.account_screen('edit')))
+        self.add(Pill('Refresh from server', self.refresh_profile, fill=SOFT))
+        self.add(Pill('Reconnect device', lambda: self.account_screen('login'), fill=SOFT))
         for title, description in [
             ('Local vault', 'Answers and API credentials are encrypted before writing to SQLite.'),
             ('Device access', {'android': 'Android device credentials protect key use.', 'ios': 'iOS Keychain protects the vault key.'}.get(platform, 'Desktop passphrase mode for development.')),
@@ -753,31 +914,27 @@ class SferaApp(App):
         self.add(text('Sfera 0.4 • Development version\nMobile key handling requires testing on real devices. Pilot templates are included; study administration is not yet implemented.', 12, MUTED))
 
     def server_settings(self):
-        if not self.vault:
-            return
-        def action():
-            settings = self.vault.settings()
-            self.reset_page()
-            self.heading('Research server', 'Use a trusted HTTPS endpoint and this device’s token.')
-            url = self.add(field('https://research.example.org', settings.get('url', '')))
-            token = self.add(field('Device token', settings.get('token', ''), password=True))
-            self.add(text('The token is saved in the encrypted vault. Certificate verification cannot be disabled.', 12, MUTED))
-            def save():
-                try:
-                    base = validate_url(url.text.strip())
-                    if len(token.text.strip()) < 32:
-                        raise ValueError('Use an API token with at least 32 characters.')
-                except ValueError as exc:
-                    self.notice('Check settings', str(exc))
+        settings = self.vault.settings()
+        self.notice('Research server', settings['url'])
+
+    def refresh_profile(self):
+        vault = self.vault
+        settings = vault.settings()
+        def worker():
+            try:
+                profile = account_request(settings['url'], settings['token'], 'profile', {})
+            except Exception:
+                profile = None
+            def done(_):
+                if self.vault is not vault or not self.account_ready or self.tab != 'Profile':
                     return
-                def write():
-                    self.vault.save_settings({'url': base, 'token': token.text.strip()})
-                    token.text = ''
-                    self.go('Sync')
-                self.safe(write)
-            self.add(Pill('Save connection', save))
-            self.add(Pill('Back', lambda: self.go('Profile'), fill=SOFT))
-        self.safe(action)
+                if profile is None:
+                    self.notice('Offline profile', 'Could not refresh. Your last saved profile is available.')
+                else:
+                    vault.bind_account(profile, settings)
+                    self.go('Profile')
+            Clock.schedule_once(done)
+        threading.Thread(target=worker, daemon=True).start()
 
     def back_key(self, window, key, *args):
         if key != 27 or not self.vault:

@@ -154,3 +154,49 @@ def test_drafts_keep_original_template_when_new_version_arrives(monkeypatch):
     assert study_for(old)['version'] == 1
     del old['study_version']
     assert study_for(old)['version'] == 1
+
+
+def test_account_on_two_devices_offline_cache_and_pin(vault, tmp_path):
+    import hashlib
+    key = os.urandom(32)
+    database = tmp_path / 'accounts.sqlite3'
+    client = TestClient(create_app(database, key))
+    tokens = [issue_device(database, name) for name in ('first', 'second', 'third')]
+    def request(device, action, **fields):
+        return client.post('/v1/account/' + action, json=fields,
+                           headers={'Authorization': 'Bearer ' + tokens[device]})
+    credentials = dict(username='pilot_user', password='Ёжик7!ab')
+    for invalid in ('Tiny7!x', 'abcdefgh', 'abcdefgh2', '1234567!', 'abcdefgh!', 'abcde 12'):
+        assert request(0, 'register', username='pilot_user', nickname='Test', password=invalid).status_code == 422
+    profile = request(0, 'register', nickname='Айдана', **credentials).json()
+    assert request(1, 'profile').status_code == 403
+    assert request(1, 'login', **credentials).json() == profile
+    assert request(1, 'edit', nickname='Айым', username='new_handle',
+                   password=credentials['password']).json()['id'] == profile['id']
+    updated = request(0, 'profile').json()
+    assert updated['nickname'] == 'Айым' and updated['username'] == 'new_handle'
+    assert request(2, 'login', **credentials).status_code == 401
+    settings = dict(url='https://pilot.example', token=tokens[0])
+    record = complete_record(vault)
+    vault.bind_account(updated, settings)
+    with pytest.raises(ValueError):
+        vault.bind_account(dict(updated, id='another-user'), settings)
+    vault.set_pin('704913')
+    assert not vault.verify_pin('000000')
+    assert vault.verify_pin('704913')
+    for _ in range(10):
+        assert not vault.verify_pin('000000')
+    vault.close()
+    raw = (tmp_path / 'vault.sqlite3').read_bytes() + database.read_bytes()
+    for secret in (credentials['password'], '704913', 'new_handle', 'Айым', tokens[0]):
+        assert secret.encode() not in raw
+    reopened = Vault(tmp_path / 'vault.sqlite3', desktop_cipher(tmp_path, 'long-test-passphrase'))
+    assert reopened.account()['profile'] == updated
+    assert reopened.get(record['id'])['status'] == 'ready'
+    assert not reopened.verify_pin('704913')
+    reopened.close()
+    for _ in range(8):
+        assert request(2, 'login', username='new_handle', password='wrong').status_code in (401,429)
+    assert request(2, 'login', username='new_handle', password=credentials['password']).status_code == 429
+    revoke_device(database, 'second')
+    assert request(1, 'profile').status_code == 401
