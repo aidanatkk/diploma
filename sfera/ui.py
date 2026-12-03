@@ -18,6 +18,8 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
+from kivy.uix.image import Image
+from kivy.uix.gridlayout import GridLayout
 from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
@@ -27,16 +29,16 @@ from .storage import Vault
 from .crypto import AndroidCipher, desktop_cipher
 from .sync import send_response, validate_url
 
-INK = hexcolor('#15171b')
-MUTED = hexcolor('#535e70')
-CANVAS = hexcolor('#cbd3e2')
-WHITE = hexcolor('#ffffff')
-SOFT = hexcolor('#eef0f5')
-YELLOW = hexcolor('#ffe69a')
+INK = hexcolor('#f7f5e9')
+MUTED = hexcolor('#c5c7b9')
+CANVAS = hexcolor('#1d1e1b')
+PANEL = hexcolor('#31322e')
+SOFT = hexcolor('#40423b')
+LIME = hexcolor('#d8fa89')
 
 
 class Surface(BoxLayout):
-    fill = ListProperty(WHITE)
+    fill = ListProperty(PANEL)
 
     def __init__(self, radius=24, **kw):
         super().__init__(**kw)
@@ -51,9 +53,9 @@ class Surface(BoxLayout):
 
 
 class Pill(ButtonBehavior, Surface):
-    def __init__(self, text, action, fill=YELLOW, colour=INK, height=48, **kw):
+    def __init__(self, text, action, fill=LIME, colour=None, height=48, **kw):
         super().__init__(fill=fill, radius=25, size_hint_y=None, height=dp(height), **kw)
-        self.caption = Label(text=text, color=colour, font_size=sp(13), shorten=True,
+        self.caption = Label(text=text, color=colour or (CANVAS if fill == LIME else INK), font_size=sp(13), shorten=True,
                              shorten_from='right')
         self.add_widget(self.caption)
         self.bind(on_release=lambda *_: action())
@@ -71,6 +73,38 @@ class Artwork(Widget):
         self.shape.pos, self.shape.size = self.pos, self.size
 
 
+ASSETS = ROOT / 'appdata'
+
+
+def study_art(study, wide=False):
+    names = {'city': 'field-city-wide' if wide else 'field-city', 'digital': 'field-waves'}
+    image = ASSETS / (names.get(study['id'], study['id']) + '.png')
+    return image if image.is_file() else ASSETS / 'field-waves.png'
+
+
+class StudyCard(ButtonBehavior, FloatLayout):
+    def __init__(self, study, action):
+        super().__init__()
+        self.add_widget(Artwork(study_art(study), pos_hint={'x': 0, 'y': 0}))
+        panel = Surface(fill=(.09, .11, .08, .83), radius=14,
+                        size_hint=(.94, None), height=dp(64),
+                        pos_hint={'center_x': .5, 'top': .97}, padding=dp(9))
+        panel.add_widget(text(study['title'], 17, height=46))
+        self.add_widget(panel)
+        self.bind(on_release=lambda *_: action())
+
+
+class NavItem(ButtonBehavior, BoxLayout):
+    def __init__(self, name, active, action):
+        super().__init__(orientation='vertical', padding=dp(2))
+        colour = LIME if active else INK
+        self.add_widget(Image(source=str(ASSETS / ('field-' + name.lower() + '.png')),
+                              color=colour, size_hint=(None, None), size=(dp(20), dp(20)),
+                              pos_hint={'center_x': .5}))
+        self.add_widget(Label(text=name, color=colour, font_size=sp(11)))
+        self.bind(on_release=lambda *_: action())
+
+
 def text(value, size=14, colour=INK, height=None, bold=False):
     label = Label(text=str(value), color=colour, font_size=sp(size), bold=bold,
                   size_hint_y=None, halign='left', valign='middle')
@@ -86,7 +120,7 @@ def field(hint, value='', password=False, multiline=False):
     return TextInput(text=value, hint_text=hint, password=password, multiline=multiline,
                      size_hint_y=None, height=dp(120 if multiline else 48), font_size=sp(14),
                      padding=[dp(15), dp(14)], background_normal='', background_active='',
-                     background_color=WHITE, foreground_color=INK, cursor_color=INK,
+                     hint_text_color=MUTED, background_color=PANEL, foreground_color=INK, cursor_color=INK,
                      write_tab=False)
 
 
@@ -115,6 +149,7 @@ class SferaApp(App):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / 'vault.sqlite3'
         self.root_frame = FloatLayout()
+        self.root_frame.add_widget(Image(source=str(ASSETS / 'field-glow.png'), fit_mode='fill'))
         self.outer = BoxLayout(orientation='vertical', padding=[dp(18), dp(12), dp(18), 0])
         self.header = BoxLayout(size_hint_y=None, height=dp(56), spacing=dp(10))
         self.scroll = ScrollView(do_scroll_x=False, bar_width=0)
@@ -159,11 +194,10 @@ class SferaApp(App):
             self.header.add_widget(text('FIELD RESEARCH', 9, MUTED))
         if self.vault and not form:
             self.header.add_widget(Pill('Lock', self.lock_screen, fill=SOFT, size_hint_x=.45, height=36))
-            self.nav = Surface(fill=WHITE, radius=32, size_hint=(.92, None), height=dp(62),
+            self.nav = Surface(fill=PANEL, radius=32, size_hint=(.92, None), height=dp(62),
                                pos_hint={'center_x': .5, 'y': .018}, padding=dp(6), spacing=dp(4))
             for name in ('Home', 'Forms', 'Sync', 'Profile'):
-                self.nav.add_widget(Pill(name, lambda n=name: self.go(n),
-                                        fill=SOFT if self.tab == name else WHITE, height=50))
+                self.nav.add_widget(NavItem(name, self.tab == name, lambda n=name: self.go(n)))
             self.root_frame.add_widget(self.nav)
 
     def add(self, widget):
@@ -200,15 +234,18 @@ class SferaApp(App):
             self.ios_cipher = None
         self.current_id = None
         self.reset_page()
-        self.heading('Your fieldwork.\nYour space.', 'Unlock to continue with Sfera.')
-        self.add(Widget(size_hint_y=None, height=dp(18)))
-        self.unlock_error = self.add(text('', 13, hexcolor('#8f3528')))
+        mobile = platform in ('android', 'ios')
+        self.add(Widget(size_hint_y=None, height=min(dp(180 if mobile else 76), Window.height * .16)))
+        self.add(Image(source=str(ASSETS / 'field-mark.png'), size_hint=(None, None),
+                       size=(dp(58), dp(58))))
+        self.add(text('Your fieldwork.\nYour space.', 41))
+        self.unlock_error = self.add(text('', 13, hexcolor('#ffb4a6'), height=38))
         if platform == 'android':
             self.add(text('Use your device screen lock to open the encrypted vault.', 14, MUTED))
-            self.add(Pill('Unlock with device lock', self.android_unlock))
+            self.add(Pill('Unlock Sfera', self.android_unlock))
         elif platform == 'ios':
             self.add(text('Use Face ID, Touch ID or your device passcode to open the vault.', 14, MUTED))
-            self.add(Pill('Unlock securely', self.ios_unlock))
+            self.add(Pill('Unlock Sfera', self.ios_unlock))
         else:
             fresh = not self.db_path.exists()
             self.add(text('Create a vault passphrase' if fresh else 'Enter your vault passphrase', 17))
@@ -225,7 +262,7 @@ class SferaApp(App):
                     confirmation.text = ''
             self.add(Pill('Create vault' if fresh else 'Unlock vault', unlock))
             self.add(text('Desktop development mode. The passphrase encrypts local data; there is no default PIN.', 12, MUTED))
-        self.add(text('Sfera 0.4 • Development build', 11, MUTED))
+
 
     def ios_unlock(self):
         if self.auth_pending:
@@ -416,28 +453,28 @@ class SferaApp(App):
 
     def home(self):
         records = self.vault.all()
-        self.heading('Welcome back,\nlet’s get started.', 'Good conversations start here.')
-        quick = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(7))
-        for label, status in [('My studies', None), ('Drafts', 'draft'), ('To sync', 'ready')]:
-            count = len(STUDIES) if status is None else sum(r['status'] == status for r in records)
-            quick.add_widget(Pill(f'{label}  {count}', lambda s=status: self.filter_forms(s),
-                                  fill=INK if status is None else SOFT,
-                                  colour=WHITE if status is None else INK, height=38))
+        self.heading('My fieldwork')
+        quick = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(8))
+        for label, status in [('All', None), ('Drafts', 'draft'), ('Ready', 'ready')]:
+            quick.add_widget(Pill(label, lambda s=status: self.filter_forms(s),
+                                  fill=LIME if status is None else SOFT, height=38))
         self.add(quick)
+        cards = GridLayout(cols=2, spacing=dp(10), row_default_height=dp(202),
+                           row_force_default=True, size_hint_y=None)
+        cards.bind(minimum_height=cards.setter('height'))
         for study in STUDIES:
-            card = Surface(orientation='vertical', size_hint_y=None, height=dp(328),
-                           padding=dp(14), spacing=dp(6), radius=28)
-            card.add_widget(text(study['title'], 18, height=28))
-            card.add_widget(text(f"{len(study['questions'])} questions   •   {study['minutes']} min   •   Offline ready", 11, MUTED, height=25))
-            visual = FloatLayout(size_hint_y=None, height=dp(184))
-            visual.add_widget(Artwork(ROOT / f"appdata/{study['id']}.png", pos_hint={'x': 0, 'y': 0}))
-            visual.add_widget(Pill('Start  >', lambda s=study['id']: self.start_response(s),
-                                   size_hint_x=.34, pos_hint={'right': .96, 'y': .06}, height=40))
-            card.add_widget(visual)
-            count = sum(r['study'] == study['id'] and r['status'] != 'draft' for r in records)
-            card.add_widget(text(f"Your progress                         {count} / {study['target']} responses", 11, MUTED, height=30))
-            self.add(card)
-        self.add(text('Pilot study templates • ready for offline interviews', 11, MUTED))
+            cards.add_widget(StudyCard(study, lambda key=study['id']: self.start_response(key)))
+        self.add(cards)
+        draft = next((r for r in records if r['status'] == 'draft'), None)
+        if draft:
+            self.add(Pill('Continue interview  ·  ' + study_for(draft)['title'],
+                          lambda: self.show_record(draft['id']), fill=PANEL, height=64))
+        ready = sum(r['status'] == 'ready' for r in records)
+        self.add(Pill(f'Ready to sync   ·   {ready}', lambda: self.go('Sync'),
+                      fill=INK, colour=CANVAS, height=62))
+        for study in STUDIES:
+            completed = sum(r['study'] == study['id'] and r['status'] != 'draft' for r in records)
+            self.add(text(f"{study['title']}   ·   {completed} / {study['target']} responses", 12, MUTED))
 
     def filter_forms(self, status):
         if status:
@@ -451,8 +488,7 @@ class SferaApp(App):
         filters = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(5))
         for title, status in [('All', 'all'), ('Drafts', 'draft'), ('Ready', 'ready'), ('Synced', 'sent')]:
             filters.add_widget(Pill(title, lambda s=status: self.filter_forms(s), height=38,
-                                   fill=INK if status == self.form_filter else SOFT,
-                                   colour=WHITE if status == self.form_filter else INK))
+                                   fill=LIME if status == self.form_filter else SOFT))
         self.add(filters)
         records = [r for r in self.vault.all() if self.form_filter == 'all' or r['status'] == self.form_filter]
         if not records:
@@ -494,29 +530,35 @@ class SferaApp(App):
         study = study_for(record)
         step = record['step']
         self.reset_page(form=True)
+        self.add(Artwork(study_art(study, wide=True), size_hint_y=None, height=dp(146)))
         self.add(text(f"{record['id'][:8]}   /   {study['title']} · v{study['version']}", 11, MUTED))
         if step == 0:
             self.heading('Before you begin', 'Read this introduction to the participant.')
             self.add(text(f"Taking part is voluntary. We do not ask for names or contact details. This interview takes {study['minutes']} minutes. You can stop at any time.", 15, MUTED))
             checked = record['answers'].get('consent', False)
             self.add(Pill(('Selected: ' if checked else '') + 'Participant agrees',
-                          lambda: self.choose('consent', not checked), fill=YELLOW if checked else WHITE, height=58))
+                          lambda: self.choose('consent', not checked), fill=LIME if checked else PANEL, height=58))
         elif step <= len(study['questions']):
             question = study['questions'][step - 1]
             self.add(text(f"QUESTION {step} OF {len(study['questions'])}", 11, MUTED))
-            self.heading(question['title'], question.get('description', 'Choose one answer.'))
+            track = Surface(fill=SOFT, radius=3, size_hint_y=None, height=dp(5))
+            track.add_widget(Surface(fill=LIME, radius=3, size_hint_x=step))
+            if step < len(study['questions']):
+                track.add_widget(Widget(size_hint_x=len(study['questions']) - step))
+            self.add(track)
+            self.heading(question['title'], question.get('description', ''))
             answer = record['answers'].get(question['id'])
             if question['type'] in ('radio', 'multi'):
                 for option in question['options']:
                     selected = option in (answer or []) if question['type'] == 'multi' else answer == option
                     self.add(Pill(('•  ' if selected else '') + option,
                                   lambda o=option, q=question: self.select_option(q, o),
-                                  fill=YELLOW if selected else WHITE, height=52))
+                                  fill=LIME if selected else PANEL, height=52))
             elif question['type'] == 'scale':
                 row = BoxLayout(size_hint_y=None, height=dp(60), spacing=dp(8))
                 for value in range(1, 6):
                     row.add_widget(Pill(str(value), lambda v=value, k=question['id']: self.choose(k, v),
-                                        fill=YELLOW if answer == value else WHITE, height=60))
+                                        fill=LIME if answer == value else PANEL, height=60))
                 self.add(row)
                 self.add(text(question['low'] + '  —  ' + question['high'], 11, MUTED))
             else:
@@ -527,7 +569,7 @@ class SferaApp(App):
         else:
             self.heading('Everything look right?', 'Review the answers before finishing.')
             self.render_answers(record)
-        self.add(Pill('Finish response' if step > len(study['questions']) else 'Next  >', self.next_question))
+        self.add(Pill('Finish response' if step > len(study['questions']) else 'Next question  ›', self.next_question))
         self.add(text('Draft saved locally • encrypted vault', 11, MUTED))
 
     def render_answers(self, record):
