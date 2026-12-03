@@ -286,6 +286,8 @@ class SferaApp(App):
                         flush=True
                     )
                 
+                
+                
                 if self.backgrounded:
                     if cipher is not None:
                         cipher.close()
