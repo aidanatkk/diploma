@@ -22,7 +22,7 @@ from kivy.uix.modalview import ModalView
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.uix.widget import Widget
-from .model import ROOT, STUDIES, BY_ID, new_response, validate_answer
+from .model import ROOT, STUDIES, study_for, new_response, validate_answer
 from .storage import Vault
 from .crypto import AndroidCipher, desktop_cipher
 from .sync import send_response, validate_url
@@ -460,7 +460,7 @@ class SferaApp(App):
         for record in records:
             card = Surface(orientation='vertical', padding=dp(16), spacing=dp(5),
                            size_hint_y=None, height=dp(155))
-            card.add_widget(text(BY_ID[record['study']]['title'], 17, height=25))
+            card.add_widget(text(study_for(record)['title'], 17, height=25))
             status = {'draft': 'Draft', 'ready': 'Ready to sync', 'sent': 'Synced'}[record['status']]
             card.add_widget(text(f"{record['id'][:8]}   •   {status}", 12, MUTED, height=22))
             card.add_widget(text(record['updated'].replace('T', ' ')[:16] + ' UTC', 10, MUTED, height=18))
@@ -491,10 +491,10 @@ class SferaApp(App):
 
     def show_form(self):
         record = self.vault.get(self.current_id)
-        study = BY_ID[record['study']]
+        study = study_for(record)
         step = record['step']
         self.reset_page(form=True)
-        self.add(text(f"{record['id'][:8]}   /   {study['title']}", 11, MUTED))
+        self.add(text(f"{record['id'][:8]}   /   {study['title']} · v{study['version']}", 11, MUTED))
         if step == 0:
             self.heading('Before you begin', 'Read this introduction to the participant.')
             self.add(text(f"Taking part is voluntary. We do not ask for names or contact details. This interview takes {study['minutes']} minutes. You can stop at any time.", 15, MUTED))
@@ -531,7 +531,7 @@ class SferaApp(App):
         self.add(text('Draft saved locally • encrypted vault', 11, MUTED))
 
     def render_answers(self, record):
-        for question in BY_ID[record['study']]['questions']:
+        for question in study_for(record)['questions']:
             value = record['answers'].get(question['id'], '')
             self.add(text(question['title'], 12, MUTED))
             self.add(text(', '.join(value) if isinstance(value, list) else str(value or 'No answer'), 15))
@@ -572,7 +572,7 @@ class SferaApp(App):
     def next_question(self):
         def action():
             record = self.vault.get(self.current_id)
-            questions = BY_ID[record['study']]['questions']
+            questions = study_for(record)['questions']
             step = record['step']
             try:
                 if step == 0 and record['answers'].get('consent') is not True:
@@ -622,7 +622,7 @@ class SferaApp(App):
         self.add(card)
         self.add(Pill('Server settings', self.server_settings, fill=SOFT))
         for record in records:
-            self.add(text(f"{record['id'][:8]}   •   {BY_ID[record['study']]['title']}", 14))
+            self.add(text(f"{record['id'][:8]}   •   {study_for(record)['title']}", 14))
         self.add(text('If a connection fails, responses stay in the queue. Retrying does not create a second copy on the reference server.', 12, MUTED))
 
     def begin_sync(self):
@@ -681,9 +681,9 @@ class SferaApp(App):
         def action():
             settings = self.vault.settings()
             self.reset_page()
-            self.heading('Research server', 'Use a trusted HTTPS endpoint and your API token.')
+            self.heading('Research server', 'Use a trusted HTTPS endpoint and this device’s token.')
             url = self.add(field('https://research.example.org', settings.get('url', '')))
-            token = self.add(field('API token', settings.get('token', ''), password=True))
+            token = self.add(field('Device token', settings.get('token', ''), password=True))
             self.add(text('The token is saved in the encrypted vault. Certificate verification cannot be disabled.', 12, MUTED))
             def save():
                 try:

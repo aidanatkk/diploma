@@ -1,6 +1,7 @@
 [
   {
     "id": "city",
+    "version": 1,
     "title": "Life in our city",
     "kind": "URBAN LIFE",
     "description": "How residents feel about their neighbourhood and what they would change.",
@@ -75,6 +76,7 @@
   },
   {
     "id": "digital",
+    "version": 1,
     "title": "Digital habits",
     "kind": "PEOPLE & TECHNOLOGY",
     "description": "How digital services shape everyday life.",

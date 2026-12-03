@@ -2,12 +2,15 @@ import base64
 import copy
 import json
 import sqlite3
+import hashlib
+import os
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import pytest
 from fastapi.testclient import TestClient
 from sfera.crypto import desktop_cipher, IntegrityError
 from sfera.storage import Vault
 from sfera.model import new_response, canonical, submission
-from sfera.server import create_app
+from sfera.server import create_app, initialize, issue_device, revoke_device
 from sfera.sync import validate_url
 
 
@@ -84,8 +87,10 @@ def test_consent_is_required(vault):
 
 def test_server_retry_is_idempotent_and_conflict_rejected(vault, tmp_path):
     record = complete_record(vault)
-    token = 'a' * 40
-    client = TestClient(create_app(token, tmp_path / 'server.sqlite3'))
+    database = tmp_path / 'server.sqlite3'
+    key = os.urandom(32)
+    client = TestClient(create_app(database, key))
+    token = issue_device(database, 'iphone')
     headers = {'Authorization': 'Bearer ' + token, 'Idempotency-Key': record['id']}
     data = submission(record)
     first = client.post('/v1/responses', json=data, headers=headers)
@@ -96,10 +101,56 @@ def test_server_retry_is_idempotent_and_conflict_rejected(vault, tmp_path):
     assert client.post('/v1/responses', json=other, headers=headers).status_code == 409
     assert client.post('/v1/responses', json=data).status_code == 401
     with sqlite3.connect(tmp_path / 'server.sqlite3') as db:
-        assert db.execute('SELECT COUNT(*) FROM responses').fetchone()[0] == 1
+        blobs = db.execute('SELECT ciphertext FROM responses').fetchall()
+        assert len(blobs) == 1
+        blob = blobs[0][0]
+        assert json.loads(AESGCM(key).decrypt(blob[:12], blob[12:], record['id'].encode())) == data
+    assert b'PRIVATE_SENTINEL' not in database.read_bytes()
+    assert token.encode() not in database.read_bytes()
+    other_token = issue_device(database, 'second')
+    revoke_device(database, 'iphone')
+    assert client.post('/v1/responses', json=data, headers=headers).status_code == 401
+    headers['Authorization'] = 'Bearer ' + other_token
+    assert client.post('/v1/responses', json=data, headers=headers).status_code == 200
+    with pytest.raises(ValueError, match='key'):
+        create_app(database, os.urandom(32))
 
 
 @pytest.mark.parametrize('url', ['http://localhost', 'https://user:pass@example.com', 'https://example.com?token=x'])
 def test_plain_http_and_credentials_in_url_are_rejected(url):
     with pytest.raises(ValueError):
         validate_url(url)
+
+def test_legacy_retry_after_migration(vault, tmp_path):
+    record = complete_record(vault)
+    del record['study_version']
+    data = submission(record)
+    encoded = canonical(data)
+    digest = hashlib.sha256(encoded.encode()).hexdigest()
+    database = tmp_path / 'server.sqlite3'
+    with sqlite3.connect(database) as db:
+        db.execute('CREATE TABLE responses (id TEXT PRIMARY KEY, digest TEXT, payload TEXT)')
+        db.execute('INSERT INTO responses VALUES (?,?,?)', (record['id'], digest, encoded))
+    key = os.urandom(32)
+    with pytest.raises(ValueError, match='migrate'):
+        create_app(database, key)
+    initialize(database, key, migrate=True)
+    initialize(database, key, migrate=True)
+    assert b'PRIVATE_SENTINEL' not in database.read_bytes()
+    client = TestClient(create_app(database, key))
+    headers = {'Authorization': 'Bearer ' + issue_device(database, 'test'), 'Idempotency-Key': record['id']}
+    assert client.post('/v1/responses', headers=headers, json=data).json()['digest'] == digest
+    data['study_version'] = 99
+    assert client.post('/v1/responses', headers=headers, json=data).status_code == 422
+
+
+def test_drafts_keep_original_template_when_new_version_arrives(monkeypatch):
+    from sfera.model import BY_ID, VERSIONS, study_for
+    old = new_response('city')
+    updated = dict(study_for(old), version=2, title='Updated questions')
+    monkeypatch.setitem(BY_ID, 'city', updated)
+    monkeypatch.setitem(VERSIONS, ('city', 2), updated)
+    assert study_for(new_response('city')) == updated
+    assert study_for(old)['version'] == 1
+    del old['study_version']
+    assert study_for(old)['version'] == 1

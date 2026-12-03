@@ -4,8 +4,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-STUDIES = json.loads((ROOT / 'appdata/studies.json').read_text(encoding='utf-8'))
-BY_ID = {item['id']: item for item in STUDIES}
+_templates = json.loads((ROOT / 'appdata/studies.json').read_text(encoding='utf-8'))
+VERSIONS = {(s['id'], s['version']): s for s in _templates}
+if len(VERSIONS) != len(_templates):
+    raise ValueError('Duplicate study version')
+BY_ID = {s['id']: s for s in sorted(_templates, key=lambda s: s['version'])}
+STUDIES = list(BY_ID.values())
+
+
+def study_for(record):
+    # Records written before versioning used the original version 1.
+    return VERSIONS[(record['study'], record.get('study_version', 1))]
 
 
 def now():
@@ -19,7 +28,7 @@ def canonical(value):
 def new_response(study):
     if study not in BY_ID:
         raise ValueError('Unknown study')
-    return dict(id=str(uuid.uuid4()), study=study, status='draft', step=0,
+    return dict(id=str(uuid.uuid4()), study=study, study_version=BY_ID[study]['version'], status='draft', step=0,
                 answers={}, created=now(), updated=now(), completed=None, synced=None)
 
 
@@ -45,7 +54,7 @@ def validate_answer(question, value):
 
 def validate_complete(record):
     uuid.UUID(record['id'])
-    study = BY_ID[record['study']]
+    study = study_for(record)
     answers = record['answers']
     if answers.get('consent') is not True:
         raise ValueError('Participant consent is required.')
@@ -60,4 +69,8 @@ def submission(record):
     validate_complete(record)
     if record['status'] not in ('ready', 'sent') or not record['completed']:
         raise ValueError('Only completed responses can be synced.')
-    return {key: record[key] for key in ('id', 'study', 'answers', 'created', 'completed')}
+    payload = {key: record[key] for key in ('id', 'study', 'answers', 'created', 'completed')}
+    # Preserve the exact wire digest when retrying a pre-versioning submission.
+    if 'study_version' in record:
+        payload['study_version'] = record['study_version']
+    return payload
