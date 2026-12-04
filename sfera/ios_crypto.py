@@ -3,12 +3,13 @@ from .crypto import IntegrityError
 
 
 class IOSCipher:
-    def __init__(self, existing_vault):
+    def __init__(self, existing_vault, local=False):
         from pyobjus import autoclass, objc_str
         self._string = objc_str
         self.bridge = autoclass('SferaVault').alloc().init()
         # Called by the UI on a worker: Keychain may display system authentication.
-        if not self.bridge.unlock_(not existing_vault):
+        opener = self.bridge.openLocal_ if local else self.bridge.unlock_
+        if not opener(not existing_vault):
             self.close()
             raise IntegrityError('Unlock cancelled or iOS key unavailable. Data was not reset.')
 

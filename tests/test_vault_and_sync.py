@@ -200,3 +200,33 @@ def test_account_on_two_devices_offline_cache_and_pin(vault, tmp_path):
     assert request(2, 'login', username='new_handle', password=credentials['password']).status_code == 429
     revoke_device(database, 'second')
     assert request(1, 'profile').status_code == 401
+
+
+def test_automatic_enrollment_and_pin_import(monkeypatch, tmp_path, vault):
+    from sfera.storage import enroll_vault
+    from sfera.crypto import DesktopCipher
+    db = tmp_path / 'accounts.sqlite3'
+    client = TestClient(create_app(db, os.urandom(32)))
+    fields = dict(username='tester', nickname='Field tester', password='Correct4#')
+    monkeypatch.delenv('SFERA_SELF_ENROLL', raising=False)
+    assert client.post('/v1/account/register', json=fields).status_code == 403
+    monkeypatch.setenv('SFERA_SELF_ENROLL', '1')
+    profile = client.post('/v1/account/register', json=fields).json()
+    token = profile.pop('device_token')
+    second = client.post('/v1/account/login', json=fields).json()
+    assert second['id'] == profile['id'] and second['device_token'] != token
+    assert client.post('/v1/account/login', json=dict(fields, password='incorrect')).status_code == 401
+    original = complete_record(vault)
+    settings = dict(url='https://sfera.example', token=token)
+    path = tmp_path / 'pin.sqlite3'
+    cipher = DesktopCipher('temporary test key', os.urandom(16))
+    with pytest.raises(ValueError):
+        enroll_vault(path, cipher, profile, settings, '123456', vault)
+    assert not path.exists()
+    migrated = enroll_vault(path, cipher, profile, settings, '907143', vault)
+    assert migrated.get(original['id']) == vault.get(original['id'])
+    migrated.close()
+    reopened = Vault(path, cipher)
+    assert reopened.verify_pin('907143')
+    assert reopened.account()['profile'] == profile
+    reopened.close()

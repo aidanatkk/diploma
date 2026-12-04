@@ -60,3 +60,38 @@ class AndroidCipher:
             return str(self.bridge.decrypt(text, aad))
         except Exception as exc:
             raise IntegrityError('Cannot open this record. Unlock again; if it persists, stop and investigate.') from exc
+
+
+def device_cipher(platform, directory, create):
+    """Use a separate OS-protected key for the app-PIN flow."""
+    if platform == 'android':
+        from jnius import autoclass
+        bridge = autoclass('org.sfera.mobile.VaultCrypto')
+        bridge.ensureLocalKey(create)
+        class LocalCipher:
+            def encrypt(self, text, aad):
+                return str(bridge.encryptLocal(text, aad))
+
+            def decrypt(self, blob, aad):
+                return str(bridge.decryptLocal(blob, aad))
+        return LocalCipher()
+    if platform == 'ios':
+        from .ios_crypto import IOSCipher
+        return IOSCipher(not create, local=True)
+    import hashlib
+    import secrets
+    if platform == 'macosx':
+        from keyring.backends.macOS import Keyring
+    elif platform == 'linux':
+        from keyring.backends.SecretService import Keyring
+    else:
+        from keyring.backends.Windows import WinVaultKeyring as Keyring
+    store = Keyring()
+    slot = hashlib.sha256(str(directory.resolve()).encode()).hexdigest()
+    secret = store.get_password('Sfera local vault', slot)
+    if secret is None:
+        if not create:
+            raise IntegrityError('The OS vault key is missing.')
+        secret = secrets.token_urlsafe(32)
+        store.set_password('Sfera local vault', slot, secret)
+    return DesktopCipher(secret, b'Sfera desktop vault v2')

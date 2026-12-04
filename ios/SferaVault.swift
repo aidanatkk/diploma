@@ -152,6 +152,30 @@ final class SferaVault: NSObject {
         return true
     }
 
+    @objc(openLocal:)
+    func openLocal(_ create: Bool) -> Bool {
+        mutex.lock()
+        defer { mutex.unlock() }
+        sessionKey = nil
+        var item = query()
+        item[kSecAttrService as String] = "org.sfera.local.v2"
+        var read = item
+        read[kSecReturnData as String] = true
+        var result: CFTypeRef?
+        var status = SecItemCopyMatching(read as CFDictionary, &result)
+        if status == errSecItemNotFound && create {
+            let key = SymmetricKey(size: .bits256)
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly
+            item[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+            let added = SecItemAdd(item as CFDictionary, nil)
+            guard added == errSecSuccess || added == errSecDuplicateItem else { return false }
+            status = SecItemCopyMatching(read as CFDictionary, &result)
+        }
+        guard status == errSecSuccess, let bytes = result as? Data, bytes.count == 32 else { return false }
+        sessionKey = SymmetricKey(data: bytes)
+        return true
+    }
+
     @objc(lock)
     func lock() {
         mutex.lock()

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -128,12 +128,29 @@ def create_app(database=None, key=None):
         return hashlib.pbkdf2_hmac('sha256', unicodedata.normalize('NFC', value).encode(), salt, 600000)
 
     @api.post('/v1/account/{action}')
-    def account(action: str, data: AccountInput, authorization: str = Header(default='')):
+    def account(action: str, data: AccountInput, request: Request, authorization: str = Header(default='')):
         if action not in ('register', 'login', 'profile', 'edit'):
             raise HTTPException(404)
         with sqlite3.connect(database, timeout=10) as db:
             db.execute('BEGIN IMMEDIATE')
-            device = active_device(db, authorization)
+            enrolling = not authorization and action in ('login', 'register')
+            if enrolling:
+                if os.environ.get('SFERA_SELF_ENROLL') != '1':
+                    raise HTTPException(403, 'Automatic enrollment is disabled on this server')
+                device = 'client-' + uuid4().hex
+                address = request.client.host if request.client else 'local'
+                origin = 'enroll:' + hmac.digest(key, address.encode(), 'sha256').hex()
+                now = int(time.time())
+                db.execute('DELETE FROM login_limits WHERE since<=?', (now-900,))
+                db.execute('INSERT INTO login_limits VALUES (?,1,?) ON CONFLICT(id) DO UPDATE SET failures=failures+1',
+                           (origin, now))
+                count = db.execute('SELECT failures FROM login_limits WHERE id=?', (origin,)).fetchone()[0]
+                db.commit()
+                if count > 24:
+                    raise HTTPException(429, 'Try again later')
+                db.execute('BEGIN IMMEDIATE')
+            else:
+                device = active_device(db, authorization)
             bound = db.execute('SELECT account FROM memberships WHERE device=?', (device,)).fetchone()
             if action == 'profile':
                 if not bound:
@@ -187,9 +204,14 @@ def create_app(database=None, key=None):
                                    (index, seal(cipher, identifier, canonical(profile)), identifier))
                     except sqlite3.IntegrityError:
                         raise HTTPException(409, 'Username unavailable')
+            result = public_profile(db, identifier)
+            if enrolling:
+                token = secrets.token_urlsafe(32)
+                db.execute('INSERT INTO devices VALUES (?,?,0)', (device, hashlib.sha256(token.encode()).hexdigest()))
+                result['device_token'] = token
             db.execute('INSERT OR IGNORE INTO memberships VALUES (?,?)', (device, identifier))
             db.executemany('DELETE FROM login_limits WHERE id=?', [(v,) for v in selectors])
-            return public_profile(db, identifier)
+            return result
 
     @api.post('/v1/responses')
     def accept(data: Submission, authorization: str = Header(default=''), idempotency_key: str = Header(default='')):

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import ssl
 import certifi
 from urllib.parse import urlsplit
@@ -20,6 +21,13 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError('Server redirects are not allowed.')
 
 
+def tls_context(base):
+    ca = certifi.where()
+    if base == 'https://127.0.0.1:18443' and os.environ.get('SFERA_DEMO_CA'):
+        ca = os.environ['SFERA_DEMO_CA']
+    return ssl.create_default_context(cafile=ca)
+
+
 def send_response(base, token, record):
     base = validate_url(base)
     if not token or '\r' in token or '\n' in token:
@@ -31,7 +39,7 @@ def send_response(base, token, record):
         'Idempotency-Key': record['id'],
     })
     # Bundled CA roots also work in packaged Android Python. No insecure option.
-    opener = build_opener(HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where())), NoRedirect())
+    opener = build_opener(HTTPSHandler(context=tls_context(base)), NoRedirect())
     with opener.open(req, timeout=20) as response:
         raw = response.read(16385)
         if len(raw) > 16384:
@@ -46,17 +54,22 @@ def send_response(base, token, record):
 def account_request(base, token, action, fields):
     from urllib.error import HTTPError
     url = validate_url(base) + '/v1/account/' + action
-    request = Request(url, data=canonical(fields).encode(), method='POST', headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-    client = build_opener(HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where())), NoRedirect())
+    headers = {'Content-Type': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    request = Request(url, data=canonical(fields).encode(), method='POST', headers=headers)
+    client = build_opener(HTTPSHandler(context=tls_context(base)), NoRedirect())
     try:
         with client.open(request, timeout=20) as response:
             profile = json.loads(response.read(4096))
     except HTTPError as error:
-        messages = {401: 'Check the password and device token.', 403: 'Device access denied.',
+        messages = {401: 'Check your username and password.', 403: 'Device access denied.',
                     409: 'Username or device already registered.', 422: 'Check the profile fields.',
                     429: 'Too many attempts. Retry in 15 minutes.'}
         raise ValueError(messages.get(error.code, 'Account server unavailable.')) from None
     from uuid import UUID
     UUID(profile['id'])
-    return {key: profile[key] for key in ('id', 'username', 'nickname')}
+    result = {key: profile[key] for key in ('id', 'username', 'nickname')}
+    if not token:
+        result['device_token'] = profile['device_token']
+    return result

@@ -142,3 +142,35 @@ class Vault:
         if self.cipher is not None and hasattr(self.cipher, 'close'):
             self.cipher.close()
         self.cipher = None
+
+
+def enroll_vault(path, cipher, profile, settings, pin, previous=None):
+    """Publish only a complete encrypted database. Keep the prior vault recoverable."""
+    import tempfile
+    from pathlib import Path
+    if previous:
+        owner = previous.account().get('profile')
+        if owner and (owner['id'] != profile['id'] or previous.settings()['url'] != settings['url']):
+            raise ValueError('Existing vault belongs to another account.')
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    os.close(fd)
+    temp = Path(name)
+    target = None
+    try:
+        target = Vault(temp, cipher)
+        target.bind_account(profile, settings)
+        target.set_pin(pin)
+        if previous:
+            with target.db:
+                for identifier, in previous.db.execute('SELECT id FROM records'):
+                    blob = cipher.encrypt(canonical(previous.get(identifier)), 'sfera:v1:record:' + identifier)
+                    target.db.execute('INSERT INTO records VALUES (?,?)', (identifier, blob))
+        target.db.close()
+        os.link(temp, path)
+        return Vault(path, cipher)
+    except Exception:
+        if target:
+            target.close()
+        raise
+    finally:
+        temp.unlink(missing_ok=True)

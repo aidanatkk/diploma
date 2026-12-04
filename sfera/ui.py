@@ -27,7 +27,7 @@ from kivy.uix.widget import Widget
 from .passwords import PASSWORD_HINT, valid_new_password
 from .model import ROOT, STUDIES, study_for, new_response, validate_answer
 from .storage import Vault
-from .crypto import AndroidCipher, desktop_cipher
+from .crypto import AndroidCipher, desktop_cipher, device_cipher
 from .sync import account_request, send_response, validate_url
 
 INK = hexcolor('#f7f5e9')
@@ -193,6 +193,8 @@ class SferaApp(App):
         self.data_dir = Path(os.environ.get('SFERA_DATA_DIR', self.user_data_dir))
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / 'vault.sqlite3'
+        self.pin_db = self.data_dir / 'pin-vault.sqlite3'
+        self.enrollment = None
         self.root_frame = FloatLayout()
         self.root_frame.add_widget(Image(source=str(ASSETS / 'field-glow.png'), fit_mode='fill'))
         self.outer = BoxLayout(orientation='vertical', padding=[dp(18), dp(12), dp(18), 0])
@@ -281,39 +283,41 @@ class SferaApp(App):
             self.ios_cipher.close()
             self.ios_cipher = None
         self.current_id = None
+        self.enrollment = None
+        if not self.pin_db.exists():
+            self.account_screen()
+            return
+        try:
+            self.vault = Vault(self.pin_db, device_cipher(platform, self.data_dir, False))
+            self.unlocked_at = time.monotonic()
+            state = self.vault.account()['pin']
+            if state['failures'] >= 10:
+                self.account_screen('login', recovery=True)
+            else:
+                self.pin_screen()
+        except Exception:
+            if self.vault:
+                self.vault.close()
+                self.vault = None
+            self.reset_page()
+            self.heading('Local key unavailable', 'Unlock your OS key store and try again.')
+            self.add(Pill('Retry', self.lock_screen))
+
+    def migrate_screen(self):
         self.reset_page()
-        mobile = platform in ('android', 'ios')
-        self.add(Widget(size_hint_y=None, height=min(dp(180 if mobile else 76), Window.height * .16)))
-        self.add(Image(source=str(ASSETS / 'field-mark.png'), size_hint=(None, None),
-                       size=(dp(58), dp(58))))
-        self.add(text('Your fieldwork.\nYour space.', 41))
-        self.unlock_error = self.add(text('', 13, hexcolor('#ffb4a6'), height=38))
-        if platform == 'android':
-            self.add(text('Use your device screen lock to open the encrypted vault.', 14, MUTED))
-            self.add(Pill('Unlock Sfera', self.android_unlock))
-        elif platform == 'ios':
-            self.add(text('Use Face ID, Touch ID or your device passcode to open the vault.', 14, MUTED))
-            self.add(Pill('Unlock Sfera', self.ios_unlock))
+        self.heading('Import existing interviews', 'Unlock your previous Sfera vault once to keep its data.')
+        self.unlock_error = self.add(text('', 13, MUTED, height=44))
+        if platform == 'ios':
+            self.add(Pill('Unlock previous vault', self.ios_unlock))
+        elif platform == 'android':
+            self.add(Pill('Unlock previous vault', self.android_unlock))
         else:
-            fresh = not self.db_path.exists()
-            self.add(text('Create a vault passphrase' if fresh else 'Enter your vault passphrase', 17))
-            password = self.add(SecretField('At least 10 characters' if fresh else 'Passphrase'))
-            confirmation = self.add(SecretField('Repeat passphrase')) if fresh else None
-
+            password = self.add(SecretField('Previous vault passphrase'))
             def unlock():
-                password.conceal()
-                if confirmation:
-                    confirmation.conceal()
-                if confirmation and password.entry.text != confirmation.entry.text:
-                    self.unlock_error.text = 'The passphrases do not match.'
-                    return
-                self.open_vault(password.entry.text)
+                value = password.entry.text
                 password.entry.text = ''
-                if confirmation:
-                    confirmation.entry.text = ''
-            self.add(Pill('Create vault' if fresh else 'Unlock vault', unlock))
-            self.add(text('Desktop development mode. The passphrase encrypts local data; there is no default PIN.', 12, MUTED))
-
+                self.open_vault(value)
+            self.add(Pill('Import interviews', unlock))
 
     def ios_unlock(self):
         if self.auth_pending:
@@ -455,20 +459,16 @@ class SferaApp(App):
                 cipher = desktop_cipher(self.data_dir, password)
             self.vault = Vault(self.db_path, cipher)
             self.unlocked_at = time.monotonic()
-            for identifier in self.pending_acks:
-                self.vault.mark_sent(identifier)
-            self.pending_acks.clear()
-            account = self.vault.account()
-            if not account:
+            owner = self.vault.account().get('profile')
+            incoming, settings = self.enrollment
+            if owner and (owner['id'] != incoming['id'] or self.vault.settings()['url'] != settings['url']):
+                self.vault.close()
+                self.vault = None
+                self.enrollment = None
                 self.account_screen()
-            elif platform == 'android':
-                if not account.get('pin') or account['pin']['failures'] >= 10:
-                    self.account_screen('login', recovery=True)
-                else:
-                    self.pin_screen()
-            else:
-                self.account_ready = True
-                self.go('Home')
+                self.notice('Account mismatch', 'Sign in with the owner of the existing interviews.')
+                return
+            self.pin_screen(setup=True)
         except Exception:
             if self.vault:
                 self.vault.close()
@@ -487,7 +487,7 @@ class SferaApp(App):
         for widget in self.content.children:
             if isinstance(widget, SecretField):
                 widget.conceal()
-        if self.vault:
+        if self.vault or (self.enrollment and not self.auth_pending):
             self.lock_screen()
         return True
 
@@ -764,7 +764,7 @@ class SferaApp(App):
             def done(_, attempts=0):
                 self.syncing = False
                 self.pending_acks.extend(accepted)
-                if self.vault:
+                if self.vault and self.account_ready:
                     def commit():
                         for identifier in self.pending_acks:
                             self.vault.mark_sent(identifier)
@@ -781,16 +781,10 @@ class SferaApp(App):
     def account_screen(self, mode='login', recovery=False):
         self.reset_page()
         vault = self.vault
-        settings = vault.settings()
-        local = vault.account().get('profile', {})
+        settings = vault.settings() if vault else {}
+        local = vault.account().get('profile', {}) if vault else {}
         edit = mode == 'edit'
-        self.heading({'login': 'Sign in', 'register': 'Create account', 'edit': 'Edit profile'}[mode],
-                     'Connect to your research server. Your interviews stay on this device.')
-        if not local:
-            url = self.add(field('Research server · https://…', settings.get('url', '')))
-        if not local or (local and mode == 'login'):
-            token = self.add(SecretField('Token issued for this device'))
-            token.entry.text = settings.get('token', '')
+        self.heading({'login': 'Sign in', 'register': 'Create account', 'edit': 'Edit profile'}[mode])
         username = self.add(field('Username', local.get('username', '')))
         nickname = self.add(field('Display name', local.get('nickname', ''))) if mode != 'login' else None
         if mode == 'register':
@@ -810,10 +804,14 @@ class SferaApp(App):
                     message.text = 'The passwords do not match.'
                     return
             try:
-                base = validate_url(settings['url'] if local else url.text.strip())
-                credential = settings['token'] if edit else token.entry.text.strip()
-                if not credential:
-                    raise ValueError('Enter the device token from your administrator.')
+                import json
+                endpoint = settings.get('url') or os.environ.get('SFERA_SERVER_URL')
+                if not endpoint:
+                    endpoint = json.loads((ASSETS / 'server.json').read_text())['url']
+                if not endpoint:
+                    raise ValueError('The account service has not been configured for this build.')
+                base = validate_url(endpoint)
+                credential = settings.get('token', '') if edit else ''
             except ValueError as exc:
                 message.text = str(exc)
                 return
@@ -837,15 +835,26 @@ class SferaApp(App):
                     if self.vault is not vault or message.parent is None:
                         return
                     button.disabled = False
+                    if self.backgrounded:
+                        message.text = 'Return to Sfera and try again.'
+                        return
                     if error:
                         message.text = error
                         return
+                    connection = dict(url=base, token=result.pop('device_token', credential))
+                    if vault is None:
+                        self.enrollment = result, connection
+                        if self.db_path.exists():
+                            self.migrate_screen()
+                        else:
+                            self.pin_screen(setup=True)
+                        return
                     try:
-                        vault.bind_account(result, dict(url=base, token=credential))
+                        vault.bind_account(result, connection)
                     except ValueError as exc:
                         message.text = str(exc)
                         return
-                    if platform == 'android' and (recovery or not vault.account().get('pin')):
+                    if recovery:
                         self.pin_screen(setup=True)
                     else:
                         self.account_ready = True
@@ -879,7 +888,17 @@ class SferaApp(App):
                     message.text = 'The PINs do not match.'
                     return
                 try:
-                    self.vault.set_pin(value)
+                    if self.enrollment:
+                        from .storage import enroll_vault
+                        profile, settings = self.enrollment
+                        new_vault = enroll_vault(self.pin_db, device_cipher(platform, self.data_dir, True),
+                                                 profile, settings, value, self.vault)
+                        if self.vault:
+                            self.vault.close()
+                        self.vault = new_vault
+                        self.enrollment = None
+                    else:
+                        self.vault.set_pin(value)
                 except ValueError as exc:
                     message.text = str(exc)
                     return
@@ -890,6 +909,10 @@ class SferaApp(App):
                     message.text = 'Incorrect PIN.'
                 return
             self.account_ready = True
+            self.unlocked_at = time.monotonic()
+            for identifier in self.pending_acks:
+                self.vault.mark_sent(identifier)
+            self.pending_acks.clear()
             self.go('Home')
         self.add(Pill('Save PIN' if setup else 'Unlock', lambda: self.safe(submit)))
         if not setup:
@@ -903,7 +926,7 @@ class SferaApp(App):
         self.add(Pill('Reconnect device', lambda: self.account_screen('login'), fill=SOFT))
         for title, description in [
             ('Local vault', 'Answers and API credentials are encrypted before writing to SQLite.'),
-            ('Device access', {'android': 'Android device credentials protect key use.', 'ios': 'iOS Keychain protects the vault key.'}.get(platform, 'Desktop passphrase mode for development.')),
+            ('Device access', 'Your Sfera PIN unlocks the app. The operating system stores the vault key.'),
             ('Session lock', 'Locks when backgrounded and after four minutes. Unlock to continue.')]:
             card = Surface(orientation='vertical', padding=dp(18), spacing=dp(6), size_hint_y=None, height=dp(118))
             card.add_widget(text(title, 18))
