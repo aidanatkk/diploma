@@ -150,13 +150,14 @@ def field(hint, value='', password=False, multiline=False):
                      write_tab=False)
 
 
-class SecretField(BoxLayout):
+class SecretField(Surface):
     """Masked on creation and submission. The switch only affects this entry."""
     def __init__(self, hint):
-        super().__init__(size_hint_y=None, height=dp(48), spacing=dp(6))
+        super().__init__(size_hint_y=None, height=dp(52), radius=20, padding=[dp(3), dp(2), dp(5), dp(2)])
         self.entry = field(hint, password=True)
+        self.entry.background_color = (0, 0, 0, 0)
         self.add_widget(self.entry)
-        self.switch = Pill('Show', self.toggle, fill=SOFT, size_hint_x=None, width=dp(68))
+        self.switch = Pill('Show', self.toggle, fill=PANEL, colour=LIME, size_hint_x=None, width=dp(54))
         self.add_widget(self.switch)
 
     def toggle(self):
@@ -226,6 +227,8 @@ class SferaApp(App):
             protect_window()
 
     def reset_page(self, form=False):
+        self.content.padding = [0, dp(8), 0, dp(110)]
+        self.header.height = dp(56)
         self.content.clear_widgets()
         self.header.clear_widgets()
         self.scroll.scroll_y = 1
@@ -285,7 +288,7 @@ class SferaApp(App):
         self.current_id = None
         self.enrollment = None
         if not self.pin_db.exists():
-            self.account_screen()
+            self.welcome_screen()
             return
         try:
             self.vault = Vault(self.pin_db, device_cipher(platform, self.data_dir, False))
@@ -778,20 +781,65 @@ class SferaApp(App):
             Clock.schedule_once(done)
         threading.Thread(target=worker, daemon=True).start()
 
-    def account_screen(self, mode='login', recovery=False):
+    def entry_layout(self):
         self.reset_page()
+        self.header.clear_widgets()
+        self.header.height = 0
+        self.content.padding = [dp(8), dp(12), dp(8), dp(24)]
+
+    def entry_mark(self):
+        self.add(Image(source=str(ASSETS / 'field-mark.png'), size_hint=(None, None),
+                       size=(dp(58), dp(58))))
+
+    def welcome_screen(self):
+        self.entry_layout()
+        # Anchor the actions to the lower edge as the viewport changes.
+        panel = BoxLayout(orientation='vertical', size_hint_y=None, spacing=dp(14))
+        self.scroll.bind(height=panel.setter('height'))
+        panel.height = self.scroll.height
+        panel.add_widget(Widget(size_hint_y=1))
+        panel.add_widget(Image(source=str(ASSETS / 'field-mark.png'), size_hint=(None, None),
+                               size=(dp(66), dp(66))))
+        panel.add_widget(text('Your fieldwork.\nYour space.', 47))
+        panel.add_widget(Widget(size_hint_y=.28))
+        actions = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(10))
+        actions.add_widget(Pill('Create account', lambda: self.account_screen('register'),
+                                fill=SOFT, height=54))
+        actions.add_widget(Pill('Sign in', self.account_screen, height=54))
+        panel.add_widget(actions)
+        panel.padding = [0, 0, 0, dp(42)]
+        self.add(panel)
+
+    def account_field(self, hint, value):
+        row = self.add(Surface(radius=20, size_hint_y=None, height=dp(52), padding=dp(2)))
+        entry = field(hint, value)
+        entry.background_color = (0, 0, 0, 0)
+        row.add_widget(entry)
+        return entry
+
+    def entry_message(self):
+        label = self.add(text('', 13, MUTED, height=1))
+        label.bind(texture_size=lambda w, size: setattr(w, 'height', size[1] if w.text else 0))
+        return label
+
+    def account_screen(self, mode='login', recovery=False):
+        self.entry_layout()
+        if not self.vault:
+            self.add(Pill('‹  Back', self.welcome_screen, fill=PANEL, size_hint_x=None, width=dp(76), height=38))
+        self.add(Widget(size_hint_y=None, height=min(dp(92), Window.height * .09)))
+        self.entry_mark()
         vault = self.vault
         settings = vault.settings() if vault else {}
         local = vault.account().get('profile', {}) if vault else {}
         edit = mode == 'edit'
         self.heading({'login': 'Sign in', 'register': 'Create account', 'edit': 'Edit profile'}[mode])
-        username = self.add(field('Username', local.get('username', '')))
-        nickname = self.add(field('Display name', local.get('nickname', ''))) if mode != 'login' else None
+        username = self.account_field('Username', local.get('username', ''))
+        nickname = self.account_field('Display name', local.get('nickname', '')) if mode != 'login' else None
         if mode == 'register':
             self.add(text(PASSWORD_HINT, 13, MUTED))
         password = self.add(SecretField('Account password'))
         confirm = self.add(SecretField('Repeat account password')) if mode == 'register' else None
-        message = self.add(text('', 13, MUTED, height=46))
+        message = self.entry_message()
         def submit():
             secret = password.entry.text
             password.conceal()
@@ -870,12 +918,14 @@ class SferaApp(App):
             self.add(Pill('Cancel', lambda: self.go('Profile'), fill=SOFT))
 
     def pin_screen(self, setup=False):
-        self.reset_page()
+        self.entry_layout()
+        self.add(Widget(size_hint_y=None, height=min(dp(200), Window.height * .24)))
+        self.entry_mark()
         self.heading('Create your Sfera PIN' if setup else 'Unlock with Sfera PIN')
         pin = self.add(SecretField('6–12 digits'))
         pin.entry.input_filter = 'int'
         repeat = self.add(SecretField('Repeat PIN')) if setup else None
-        message = self.add(text('', 13, MUTED, height=48))
+        message = self.entry_message()
         def submit():
             value = pin.entry.text
             pin.conceal()
