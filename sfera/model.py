@@ -60,4 +60,7 @@ def submission(record):
     validate_complete(record)
     if record['status'] not in ('ready', 'sent') or not record['completed']:
         raise ValueError('Only completed responses can be synced.')
-    return {key: record[key] for key in ('id', 'study', 'answers', 'created', 'completed')}
+    data = {key: record[key] for key in ('id', 'study', 'answers', 'created', 'completed')}
+    if 'chain' in record:  # v2: the chain header and the salt of its payload hash
+        data.update(salt=record['salt'], chain=record['chain'])
+    return data

@@ -40,4 +40,8 @@ def send_response(base, token, record):
         if (response.status not in (200, 201) or ack.get('id') != record['id'] or
                 ack.get('accepted') is not True or ack.get('digest') != expected):
             raise ValueError('The server did not confirm this exact response.')
+        state = ack.get('chain')
+        if 'chain' in record and (ack.get('seq') != record['chain']['seq'] or not isinstance(state, dict) or
+                                  state.get('device') != record['chain']['device']):
+            raise ValueError('The server did not confirm this chain entry.')
     return record['id']

@@ -9,6 +9,7 @@ from sfera.storage import Vault
 from sfera.model import new_response, canonical, submission
 from sfera.server import create_app
 from sfera.sync import validate_url
+from sfera import chain
 
 
 def complete_record(vault):
@@ -93,6 +94,11 @@ def test_server_retry_is_idempotent_and_conflict_rejected(vault, tmp_path):
     assert client.post('/v1/responses', json=data, headers=headers).json() == first.json()
     other = copy.deepcopy(data)
     other['answers']['rating'] = 2
+    # A changed answer no longer matches the chain header: rejected as invalid.
+    assert client.post('/v1/responses', json=other, headers=headers).status_code == 422
+    # Whoever holds the shared token can rebuild a consistent header (no device
+    # signature yet); the ID is then caught as a duplicate with other content.
+    other['chain'] = dict(other['chain'], payload=chain.payload_hash(other['salt'], chain.payload_core(other)))
     assert client.post('/v1/responses', json=other, headers=headers).status_code == 409
     assert client.post('/v1/responses', json=data).status_code == 401
     with sqlite3.connect(tmp_path / 'server.sqlite3') as db:
