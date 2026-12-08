@@ -287,6 +287,18 @@ class SferaApp(App):
             self.ios_cipher = None
         self.current_id = None
         self.enrollment = None
+        self.tab = 'Home'
+        self.reset_page()
+        self.heading('Study catalogue', 'Browse studies. Sign in to start an interview.')
+        self.add(Pill('Unlock with PIN' if self.pin_db.exists() else 'Sign in or create account', self.request_access))
+        for study in STUDIES:
+            card = Surface(orientation='vertical', size_hint_y=None, height=dp(168), padding=dp(16))
+            card.add_widget(text(study['title'], 23))
+            card.add_widget(text(study['description'], 14, MUTED))
+            card.add_widget(Pill('Start interview', self.request_access, height=40))
+            self.add(card)
+
+    def request_access(self):
         if not self.pin_db.exists():
             self.welcome_screen()
             return
@@ -304,7 +316,7 @@ class SferaApp(App):
                 self.vault = None
             self.reset_page()
             self.heading('Local key unavailable', 'Unlock your OS key store and try again.')
-            self.add(Pill('Retry', self.lock_screen))
+            self.add(Pill('Retry', self.request_access))
 
     def migrate_screen(self):
         self.reset_page()
@@ -583,6 +595,9 @@ class SferaApp(App):
             self.add(card)
 
     def start_response(self, study):
+        if not self.account_ready or self.vault is None:
+            self.request_access()
+            return
         def action():
             record = new_response(study)
             self.vault.save_draft(record)
@@ -802,6 +817,7 @@ class SferaApp(App):
                                size=(dp(66), dp(66))))
         panel.add_widget(text('Your fieldwork.\nYour space.', 47))
         panel.add_widget(Widget(size_hint_y=.28))
+        panel.add_widget(Pill('Browse studies', self.lock_screen, fill=SOFT))
         actions = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(10))
         actions.add_widget(Pill('Create account', lambda: self.account_screen('register'),
                                 fill=SOFT, height=54))
@@ -922,6 +938,7 @@ class SferaApp(App):
         self.add(Widget(size_hint_y=None, height=min(dp(200), Window.height * .24)))
         self.entry_mark()
         self.heading('Create your Sfera PIN' if setup else 'Unlock with Sfera PIN')
+        self.add(Pill('Back to catalogue', self.lock_screen, fill=SOFT))
         pin = self.add(SecretField('6–12 digits'))
         pin.entry.input_filter = 'int'
         repeat = self.add(SecretField('Repeat PIN')) if setup else None
