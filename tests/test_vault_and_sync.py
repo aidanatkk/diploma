@@ -99,10 +99,7 @@ def test_server_retry_is_idempotent_and_conflict_rejected(vault, tmp_path):
     assert client.post('/v1/responses', json=data, headers=headers).json() == first.json()
     other = copy.deepcopy(data)
     other['answers']['rating'] = 2
-    # A changed answer no longer matches the chain header: rejected as invalid.
     assert client.post('/v1/responses', json=other, headers=headers).status_code == 422
-    # Whoever holds the shared token can rebuild a consistent header (no device
-    # signature yet); the ID is then caught as a duplicate with other content.
     other['chain'] = dict(other['chain'], payload=chain.payload_hash(other['salt'], chain.payload_core(other)))
     assert client.post('/v1/responses', json=other, headers=headers).status_code == 409
     assert client.post('/v1/responses', json=data).status_code == 401
@@ -131,7 +128,6 @@ def test_legacy_retry_after_migration(vault, tmp_path):
     record = complete_record(vault)
     del record['study_version']
     data = submission(record)
-    # A response chained before versioning: its header covers the answers without a version.
     data['chain'] = dict(data['chain'], payload=chain.payload_hash(data['salt'], chain.payload_core(data)))
     encoded = canonical(data)
     digest = hashlib.sha256(encoded.encode()).hexdigest()

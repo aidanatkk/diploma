@@ -764,7 +764,6 @@ class SferaApp(App):
         if self.syncing or not self.vault:
             return
         def prepare():
-            # Refuse to sync a broken local chain: the break must be investigated first.
             self.vault.verify_chain()
             return self.vault.settings(), self.vault.queue()
         prepared = self.safe(prepare)

@@ -1,8 +1,4 @@
-"""SQLite stores authenticated ciphertext, never raw answers or API tokens.
-
-Completed responses are linked into a per-device hash chain (sfera/chain.py).
-Drafts stay outside the chain and keep the v1 record AAD.
-"""
+"""SQLite stores authenticated ciphertext, never raw answers or API tokens."""
 import json
 import os
 import hashlib
@@ -48,7 +44,6 @@ class Vault:
             self.db.close()
             raise
 
-    # --- device identity -------------------------------------------------
     def _device_id(self):
         row = self.db.execute("SELECT blob FROM metadata WHERE id='device'").fetchone()
         if row:
@@ -65,11 +60,6 @@ class Vault:
         return device
 
     def _migrate_v1(self):
-        """Link completed-but-unsent responses from vault v1 into the chain once.
-
-        Responses already sent by v1 stay outside the chain: the server stored
-        them without a chain header, and resending would change their content.
-        """
         chained = {row[0] for row in self.db.execute('SELECT record FROM chain')}
         legacy = []
         for (identifier,) in self.db.execute('SELECT id FROM records').fetchall():
@@ -83,7 +73,6 @@ class Vault:
             for record in legacy:
                 self._append(record)
 
-    # --- reading ---------------------------------------------------------
     def _blob(self, identifier):
         row = self.db.execute('SELECT blob FROM records WHERE id=?', (identifier,)).fetchone()
         if not row:
@@ -105,8 +94,6 @@ class Vault:
         entry = self.db.execute('SELECT hash, header FROM chain WHERE record=?', (identifier,)).fetchone()
         if not entry:
             data = self._decrypt_unchained(identifier)
-            # A completed response outside the chain is accepted only as a v1
-            # response that was already sent before chaining existed.
             if data['status'] == 'ready' or 'chain' in data:
                 raise IntegrityError('Completed response is missing from the chain.')
             return data
@@ -129,17 +116,10 @@ class Vault:
                       key=lambda item: item['updated'], reverse=True)
 
     def queue(self):
-        """Completed, unsent responses in chain order (the order the server expects)."""
         rows = self.db.execute('SELECT record FROM chain ORDER BY seq').fetchall()
         return [record for record in (self.get(row[0]) for row in rows) if record['status'] == 'ready']
 
     def verify_chain(self):
-        """Check the whole local chain. Raises IntegrityError on any break.
-
-        Detects a removed, reordered, replaced or re-linked entry anywhere
-        except at the very end: removing the newest entries leaves a shorter
-        chain that is still consistent. Only the server can notice that.
-        """
         prev, seq = chain.genesis(self.device), 0
         for seq_value, record, stored, header_text in self.db.execute(
                 'SELECT seq, record, hash, header FROM chain ORDER BY seq').fetchall():
@@ -161,10 +141,9 @@ class Vault:
                 raise IntegrityError(f'Response chain is broken at entry {seq}: {exc}') from exc
             prev = stored
         for (identifier,) in self.db.execute('SELECT id FROM records').fetchall():
-            self.get(identifier)  # completed responses outside the chain fail here
+            self.get(identifier)
         return {'device': self.device, 'head_seq': seq, 'head_hash': prev}
 
-    # --- writing ---------------------------------------------------------
     def save_draft(self, record):
         existing = self.db.execute('SELECT id FROM records WHERE id=?', (record['id'],)).fetchone()
         if existing and self.get(record['id'])['status'] != 'draft':
@@ -184,7 +163,6 @@ class Vault:
             self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (record['id'], blob))
 
     def _append(self, record):
-        """Give a completed record the next chain entry. Caller holds the transaction."""
         last = self.db.execute('SELECT seq, hash FROM chain ORDER BY seq DESC LIMIT 1').fetchone()
         seq, prev = (last[0] + 1, last[1]) if last else (1, chain.genesis(self.device))
         record['salt'] = os.urandom(32).hex()
@@ -201,7 +179,7 @@ class Vault:
             raise ValueError('This response has already been completed.')
         validate_complete(record)
         record.update(status='ready', completed=now(), updated=now())
-        with self.db:  # sequence number and ciphertext are committed together
+        with self.db:
             self._append(record)
         return record
 
@@ -295,8 +273,6 @@ def enroll_vault(path, cipher, profile, settings, pin, previous=None):
             entries = previous.db.execute('SELECT seq, record, hash, header FROM chain').fetchall()
             hashes = {record: digest for _, record, digest, _ in entries}
             with target.db:
-                # Keep the device identity and the chain: the server already
-                # knows this device's entries, so they must not be renumbered.
                 target.db.execute("UPDATE metadata SET blob=? WHERE id='device'",
                                   (cipher.encrypt(previous.device, DEVICE_AAD),))
                 target.db.executemany('INSERT INTO chain VALUES (?,?,?,?)', entries)

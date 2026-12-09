@@ -1,10 +1,4 @@
-"""Pilot server with per-device credentials. Deploy behind trusted HTTPS; not a production IAM service.
-
-Besides validating each response, the server checks the per-device hash chain
-(sfera/chain.py): sequence numbers, links between neighbours and forks. It
-reports gaps instead of rejecting late entries, so responses that arrive out of
-order are kept and the gap closes when the missing entry arrives.
-"""
+"""Pilot server with per-device credentials. Deploy behind trusted HTTPS; not a production IAM service."""
 import argparse
 import re
 import json
@@ -45,7 +39,6 @@ class Submission(BaseModel):
 
 
 def chain_state(db, device):
-    """Head = last entry of the unbroken run from seq 1; missing = known gaps."""
     rows = db.execute('SELECT seq, hash FROM chain_entries WHERE device=? ORDER BY seq', (device,)).fetchall()
     head_seq, head_hash = 0, chain.genesis(device)
     for seq, digest in rows:
@@ -261,7 +254,7 @@ def create_app(database=None, key=None):
             created, completed = datetime.fromisoformat(data.created), datetime.fromisoformat(data.completed)
             if not created.tzinfo or not completed.tzinfo or completed < created:
                 raise ValueError('Invalid timestamps')
-            entry = chain.entry_hash(header)  # also validates the header fields
+            entry = chain.entry_hash(header)
             chain.check_record_matches(header, payload, data.salt)
         except (ValueError, TypeError, KeyError, chain.ChainError):
             raise HTTPException(422, 'Invalid response')
@@ -283,7 +276,6 @@ def create_app(database=None, key=None):
                 same_seq = db.execute('SELECT hash FROM chain_entries WHERE device=? AND seq=?',
                                       (device, seq)).fetchone()
                 if same_seq:
-                    # Two different responses claim one position: a forked history.
                     raise HTTPException(409, 'Chain fork: this sequence number already holds another response')
                 before = db.execute('SELECT hash FROM chain_entries WHERE device=? AND seq=?',
                                     (device, seq - 1)).fetchone()

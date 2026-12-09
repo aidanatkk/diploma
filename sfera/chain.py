@@ -1,10 +1,3 @@
-"""Hash chain of completed responses, shared by the app and the reference server.
-
-Each device keeps one append-only chain. A completed response gets the next
-sequence number and the hash of the previous entry. The chain detects removal,
-reordering or replacement of a response *inside* the chain. It cannot detect
-removal of the newest entries before the server has seen them (see README).
-"""
 import hashlib
 import hmac
 import uuid
@@ -15,7 +8,7 @@ VERSION = 2
 ENTRY_DOMAIN = b'sfera:v2:entry\x00'
 GENESIS_DOMAIN = b'sfera:v2:genesis\x00'
 PAYLOAD_DOMAIN = b'sfera:v2:payload\x00'
-MAX_SEQ = 2 ** 53  # fits SQLite INTEGER and JSON numbers exactly
+MAX_SEQ = 2 ** 53
 HEADER_FIELDS = ('v', 'device', 'seq', 'type', 'record', 'study', 'completed', 'payload', 'prev')
 
 
@@ -28,16 +21,13 @@ def genesis(device):
 
 
 def payload_core(record):
-    """The exact fields the server receives and stores."""
     core = {key: record[key] for key in ('id', 'study', 'answers', 'created', 'completed')}
-    if 'study_version' in record:  # questionnaire version is part of what was answered
+    if 'study_version' in record:
         core['study_version'] = record['study_version']
     return core
 
 
 def payload_hash(salt_hex, core):
-    # The secret salt lives only inside the ciphertext and in the TLS upload,
-    # so a copied database does not allow guessing short answers from the hash.
     salt = bytes.fromhex(salt_hex)
     if len(salt) != 32:
         raise ChainError('Invalid commitment salt.')
@@ -82,7 +72,6 @@ def check_header(header):
 
 
 def check_record_matches(header, record, salt_hex):
-    """The header must describe exactly this response."""
     if (header['record'] != record['id'] or header['study'] != record['study'] or
             header['completed'] != record['completed'] or
             not hmac.compare_digest(header['payload'], payload_hash(salt_hex, payload_core(record)))):

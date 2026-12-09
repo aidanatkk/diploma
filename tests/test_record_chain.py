@@ -1,4 +1,3 @@
-"""Hash chain of completed responses: local detection and server continuity checks."""
 import copy
 import json
 import pytest
@@ -40,8 +39,6 @@ def server(tmp_path):
                            headers={'Authorization': 'Bearer ' + token, 'Idempotency-Key': data['id']})
     return post
 
-
-# --- device side ---------------------------------------------------------
 
 def test_completed_responses_form_a_linked_chain(vault, tmp_path):
     records = [complete(vault) for _ in range(3)]
@@ -104,8 +101,6 @@ def test_editing_a_chain_header_is_detected(vault):
 
 def test_completed_response_cannot_be_restored_as_unchained(vault):
     record = complete(vault)
-    # Attacker re-encrypting is impossible without the key; simulate a v1-style
-    # completed blob anyway: it must not be accepted outside the chain.
     blob = vault.cipher.encrypt(canonical(dict(record, chain=None)), DRAFT_AAD + record['id'])
     with vault.db:
         vault.db.execute('UPDATE records SET blob=? WHERE id=?', (blob, record['id']))
@@ -115,7 +110,6 @@ def test_completed_response_cannot_be_restored_as_unchained(vault):
 
 
 def test_known_limit_truncating_the_newest_entries_is_not_detected_locally(vault):
-    """Documented limitation: the chain alone cannot see a removed tail."""
     records = [complete(vault) for _ in range(5)]
     delete(vault, records[-1])
     assert vault.verify_chain()['head_seq'] == 4
@@ -129,7 +123,7 @@ def test_v1_vault_is_migrated_into_the_chain(tmp_path):
         record['answers'] = dict(consent=True, age='25–34 years', district='City centre', rating=3,
                                  priorities=['Public transport'], voice='Maybe', comment='')
         record.update(status=status, completed=record['created'])
-        with vault.db:  # written exactly as vault v1 wrote completed responses
+        with vault.db:
             vault.db.execute('INSERT INTO records VALUES (?,?)',
                              (record['id'], vault.cipher.encrypt(canonical(record), DRAFT_AAD + record['id'])))
         legacy.append(record)
@@ -140,8 +134,6 @@ def test_v1_vault_is_migrated_into_the_chain(tmp_path):
     assert migrated.get(legacy[1]['id'])['status'] == 'sent'
     migrated.close()
 
-
-# --- server side ---------------------------------------------------------
 
 def test_server_accepts_in_order_and_advances_head(vault, server):
     records = [complete(vault) for _ in range(3)]
@@ -155,12 +147,12 @@ def test_server_accepts_in_order_and_advances_head(vault, server):
 
 def test_server_reports_a_deleted_response_as_a_gap(vault, server):
     records = [complete(vault) for _ in range(5)]
-    for index in (0, 1, 3, 4):  # response 3 was removed from the device
+    for index in (0, 1, 3, 4):
         answer = server(submission(records[index]))
         assert answer.status_code == 200
     state = answer.json()['chain']
     assert state['head_seq'] == 2 and state['missing'] == [3] and state['received_max'] == 5
-    late = server(submission(records[2]))  # late delivery closes the gap
+    late = server(submission(records[2]))
     assert late.json()['chain']['head_seq'] == 5 and late.json()['chain']['missing'] == []
 
 
@@ -168,8 +160,6 @@ def test_server_rejects_a_fork_at_the_same_sequence_number(tmp_path, server):
     first = Vault(tmp_path / 'a.sqlite3', desktop_cipher(tmp_path / 'a', 'long-test-passphrase'))
     original = complete(first)
     assert server(submission(original)).status_code == 200
-    # Roll the vault back to an empty copy and complete a different response:
-    # it takes the same sequence number on the same device.
     delete(first, original)
     replacement = complete(first, rating=1)
     assert replacement['chain']['seq'] == 1 and replacement['id'] != original['id']
