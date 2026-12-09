@@ -18,4 +18,3 @@ __pycache__/
 *.ipa
 *.xcarchive/
 xcuserdata/
-.pytest-tmp/

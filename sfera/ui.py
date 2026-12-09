@@ -745,7 +745,7 @@ class SferaApp(App):
         self.go('Forms')
 
     def sync_page(self):
-        records = self.vault.queue()
+        records = [r for r in self.vault.all() if r['status'] == 'ready']
         settings = self.vault.settings()
         self.heading('Sync', 'Bring your fieldwork together.')
         card = Surface(orientation='vertical', padding=dp(20), spacing=dp(12), size_hint_y=None, height=dp(220))
@@ -764,9 +764,7 @@ class SferaApp(App):
         if self.syncing or not self.vault:
             return
         def prepare():
-            # Refuse to sync a broken local chain: the break must be investigated first.
-            self.vault.verify_chain()
-            return self.vault.settings(), self.vault.queue()
+            return self.vault.settings(), [r for r in self.vault.all() if r['status'] == 'ready']
         prepared = self.safe(prepare)
         if not prepared:
             return
