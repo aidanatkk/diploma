@@ -207,3 +207,11 @@ def test_server_requires_the_chain_header(vault, server):
         broken = copy.deepcopy(data)
         del broken[key]
         assert server(broken).status_code == 422
+
+
+@pytest.mark.parametrize('field, value', [('device', 123), ('record', None), ('device', 'not-a-uuid'),
+                                          ('seq', 2 ** 70), ('seq', 0), ('prev', 5)])
+def test_server_rejects_malformed_headers_without_crashing(vault, server, field, value):
+    data = submission(complete(vault))
+    data['chain'] = dict(data['chain'], **{field: value})
+    assert server(data).status_code == 422

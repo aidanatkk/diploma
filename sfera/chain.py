@@ -15,6 +15,7 @@ VERSION = 2
 ENTRY_DOMAIN = b'sfera:v2:entry\x00'
 GENESIS_DOMAIN = b'sfera:v2:genesis\x00'
 PAYLOAD_DOMAIN = b'sfera:v2:payload\x00'
+MAX_SEQ = 2 ** 53  # fits SQLite INTEGER and JSON numbers exactly
 HEADER_FIELDS = ('v', 'device', 'seq', 'type', 'record', 'study', 'completed', 'payload', 'prev')
 
 
@@ -67,10 +68,14 @@ def check_header(header):
         raise ChainError('Invalid chain header fields.')
     if header['v'] != VERSION or header['type'] != 'final':
         raise ChainError('Unsupported chain entry.')
-    if type(header['seq']) is not int or header['seq'] < 1:
+    if type(header['seq']) is not int or not 1 <= header['seq'] <= MAX_SEQ:
         raise ChainError('Invalid sequence number.')
     for key in ('device', 'record'):
-        if str(uuid.UUID(header[key])) != header[key]:
+        try:
+            valid = isinstance(header[key], str) and str(uuid.UUID(header[key])) == header[key]
+        except ValueError:
+            valid = False
+        if not valid:
             raise ChainError('Invalid identifier in chain header.')
     if not (_is_hex(header['payload']) and _is_hex(header['prev'])):
         raise ChainError('Invalid hash in chain header.')
