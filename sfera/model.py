@@ -73,4 +73,6 @@ def submission(record):
     # Preserve the exact wire digest when retrying a pre-versioning submission.
     if 'study_version' in record:
         payload['study_version'] = record['study_version']
+    if 'chain' in record:
+        payload.update(salt=record['salt'], chain=record['chain'])
     return payload

@@ -1,13 +1,21 @@
-"""SQLite stores authenticated ciphertext, never raw answers or API tokens."""
+"""SQLite stores authenticated ciphertext, never raw answers or API tokens.
+
+Completed responses are linked into a per-device hash chain (sfera/chain.py).
+Drafts stay outside the chain and keep the v1 record AAD.
+"""
 import json
 import os
 import hashlib
 import hmac
 import re
 import sqlite3
-from pathlib import Path
+import uuid
+from . import chain
 from .crypto import IntegrityError
 from .model import canonical, now, validate_complete
+
+DRAFT_AAD = 'sfera:v1:record:'
+DEVICE_AAD = 'sfera:v2:device'
 
 
 class Vault:
@@ -19,6 +27,8 @@ class Vault:
         self.db.executescript('''
         CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, blob TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS metadata (id TEXT PRIMARY KEY, blob TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chain (seq INTEGER PRIMARY KEY, record TEXT UNIQUE NOT NULL,
+                                          hash TEXT NOT NULL, header TEXT NOT NULL);
         ''')
         try:
             row = self.db.execute("SELECT blob FROM metadata WHERE id='check'").fetchone()
@@ -32,18 +42,84 @@ class Vault:
                 with self.db:
                     self.db.execute("INSERT INTO metadata VALUES ('check',?)",
                                     (cipher.encrypt('sfera-vault-v1', 'sfera:v1:check'),))
+            self.device = self._device_id()
+            self._migrate_v1()
         except Exception:
             self.db.close()
             raise
 
-    def get(self, identifier):
+    # --- device identity -------------------------------------------------
+    def _device_id(self):
+        row = self.db.execute("SELECT blob FROM metadata WHERE id='device'").fetchone()
+        if row:
+            device = self.cipher.decrypt(row[0], DEVICE_AAD)
+            if str(uuid.UUID(device)) != device:
+                raise IntegrityError('Invalid device identifier.')
+            return device
+        if self.db.execute('SELECT COUNT(*) FROM chain').fetchone()[0]:
+            raise IntegrityError('Device identifier missing. Data was not reset.')
+        device = str(uuid.uuid4())
+        with self.db:
+            self.db.execute("INSERT INTO metadata VALUES ('device',?)",
+                            (self.cipher.encrypt(device, DEVICE_AAD),))
+        return device
+
+    def _migrate_v1(self):
+        """Link completed-but-unsent responses from vault v1 into the chain once.
+
+        Responses already sent by v1 stay outside the chain: the server stored
+        them without a chain header, and resending would change their content.
+        """
+        chained = {row[0] for row in self.db.execute('SELECT record FROM chain')}
+        legacy = []
+        for (identifier,) in self.db.execute('SELECT id FROM records').fetchall():
+            if identifier in chained:
+                continue
+            data = self._decrypt_unchained(identifier)
+            if data['status'] == 'ready':
+                legacy.append(data)
+        legacy.sort(key=lambda item: (item['completed'], item['id']))
+        with self.db:
+            for record in legacy:
+                self._append(record)
+
+    # --- reading ---------------------------------------------------------
+    def _blob(self, identifier):
         row = self.db.execute('SELECT blob FROM records WHERE id=?', (identifier,)).fetchone()
         if not row:
             raise KeyError(identifier)
+        return row[0]
+
+    def _decrypt_unchained(self, identifier):
         try:
-            data = json.loads(self.cipher.decrypt(row[0], 'sfera:v1:record:' + identifier))
+            data = json.loads(self.cipher.decrypt(self._blob(identifier), DRAFT_AAD + identifier))
             if data['id'] != identifier or data['status'] not in ('draft', 'ready', 'sent'):
                 raise ValueError('Invalid record')
+            return data
+        except KeyError:
+            raise
+        except Exception as exc:
+            raise IntegrityError('Record authentication failed; the record was not accepted.') from exc
+
+    def get(self, identifier):
+        entry = self.db.execute('SELECT hash, header FROM chain WHERE record=?', (identifier,)).fetchone()
+        if not entry:
+            data = self._decrypt_unchained(identifier)
+            # A completed response outside the chain is accepted only as a v1
+            # response that was already sent before chaining existed.
+            if data['status'] == 'ready' or 'chain' in data:
+                raise IntegrityError('Completed response is missing from the chain.')
+            return data
+        blob = self._blob(identifier)
+        try:
+            header = json.loads(entry[1])
+            digest = chain.entry_hash(header)
+            if digest != entry[0]:
+                raise chain.ChainError('Chain entry hash mismatch.')
+            data = json.loads(self.cipher.decrypt(blob, chain.final_aad(digest)))
+            if data['id'] != identifier or data['status'] not in ('ready', 'sent') or data.get('chain') != header:
+                raise ValueError('Invalid record')
+            chain.check_record_matches(header, data, data['salt'])
             return data
         except Exception as exc:
             raise IntegrityError('Record authentication failed; the record was not accepted.') from exc
@@ -52,19 +128,72 @@ class Vault:
         return sorted([self.get(row[0]) for row in self.db.execute('SELECT id FROM records')],
                       key=lambda item: item['updated'], reverse=True)
 
+    def queue(self):
+        """Completed, unsent responses in chain order (the order the server expects)."""
+        rows = self.db.execute('SELECT record FROM chain ORDER BY seq').fetchall()
+        return [record for record in (self.get(row[0]) for row in rows) if record['status'] == 'ready']
+
+    def verify_chain(self):
+        """Check the whole local chain. Raises IntegrityError on any break.
+
+        Detects a removed, reordered, replaced or re-linked entry anywhere
+        except at the very end: removing the newest entries leaves a shorter
+        chain that is still consistent. Only the server can notice that.
+        """
+        prev, seq = chain.genesis(self.device), 0
+        for seq_value, record, stored, header_text in self.db.execute(
+                'SELECT seq, record, hash, header FROM chain ORDER BY seq').fetchall():
+            seq += 1
+            try:
+                header = json.loads(header_text)
+                if seq_value != seq or header['seq'] != seq:
+                    raise chain.ChainError(f'Sequence gap before entry {seq_value}.')
+                if header['device'] != self.device or header['record'] != record:
+                    raise chain.ChainError(f'Entry {seq} belongs to another device or response.')
+                if header['prev'] != prev:
+                    raise chain.ChainError(f'Entry {seq} does not link to entry {seq - 1}.')
+                if chain.entry_hash(header) != stored:
+                    raise chain.ChainError(f'Entry {seq} was modified.')
+                self.get(record)
+            except IntegrityError:
+                raise
+            except (KeyError, ValueError, chain.ChainError) as exc:
+                raise IntegrityError(f'Response chain is broken at entry {seq}: {exc}') from exc
+            prev = stored
+        for (identifier,) in self.db.execute('SELECT id FROM records').fetchall():
+            self.get(identifier)  # completed responses outside the chain fail here
+        return {'device': self.device, 'head_seq': seq, 'head_hash': prev}
+
+    # --- writing ---------------------------------------------------------
     def save_draft(self, record):
         existing = self.db.execute('SELECT id FROM records WHERE id=?', (record['id'],)).fetchone()
         if existing and self.get(record['id'])['status'] != 'draft':
             raise ValueError('Completed responses cannot be edited.')
-        if record['status'] != 'draft':
+        if record['status'] != 'draft' or 'chain' in record:
             raise ValueError('Use finish() to complete a response.')
         record['updated'] = now()
         self._write(record)
 
     def _write(self, record):
-        blob = self.cipher.encrypt(canonical(record), 'sfera:v1:record:' + record['id'])
+        if record['status'] == 'draft':
+            aad = DRAFT_AAD + record['id']
+        else:
+            aad = chain.final_aad(chain.entry_hash(record['chain']))
+        blob = self.cipher.encrypt(canonical(record), aad)
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (record['id'], blob))
+
+    def _append(self, record):
+        """Give a completed record the next chain entry. Caller holds the transaction."""
+        last = self.db.execute('SELECT seq, hash FROM chain ORDER BY seq DESC LIMIT 1').fetchone()
+        seq, prev = (last[0] + 1, last[1]) if last else (1, chain.genesis(self.device))
+        record['salt'] = os.urandom(32).hex()
+        header = chain.make_header(self.device, seq, record, record['salt'], prev)
+        digest = chain.entry_hash(header)
+        record['chain'] = header
+        blob = self.cipher.encrypt(canonical(record), chain.final_aad(digest))
+        self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (record['id'], blob))
+        self.db.execute('INSERT INTO chain VALUES (?,?,?,?)', (seq, record['id'], digest, canonical(header)))
 
     def finish(self, identifier):
         record = self.get(identifier)
@@ -72,7 +201,8 @@ class Vault:
             raise ValueError('This response has already been completed.')
         validate_complete(record)
         record.update(status='ready', completed=now(), updated=now())
-        self._write(record)
+        with self.db:  # sequence number and ciphertext are committed together
+            self._append(record)
         return record
 
     def mark_sent(self, identifier):
@@ -161,9 +291,14 @@ def enroll_vault(path, cipher, profile, settings, pin, previous=None):
         target.bind_account(profile, settings)
         target.set_pin(pin)
         if previous:
+            previous.verify_chain()
             with target.db:
+                target.db.execute("UPDATE metadata SET blob=? WHERE id='device'", (cipher.encrypt(previous.device, DEVICE_AAD),))
+                target.db.executemany('INSERT INTO chain VALUES (?,?,?,?)', previous.db.execute('SELECT seq,record,hash,header FROM chain'))
                 for identifier, in previous.db.execute('SELECT id FROM records'):
-                    blob = cipher.encrypt(canonical(previous.get(identifier)), 'sfera:v1:record:' + identifier)
+                    record = previous.get(identifier)
+                    aad = chain.final_aad(chain.entry_hash(record['chain'])) if 'chain' in record else DRAFT_AAD + identifier
+                    blob = cipher.encrypt(canonical(record), aad)
                     target.db.execute('INSERT INTO records VALUES (?,?)', (identifier, blob))
         target.db.close()
         os.link(temp, path)
